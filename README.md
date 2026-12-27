@@ -2,7 +2,7 @@
 
 Repairs the units of a finished spike sorter. It divides units that contain several neurons, joins the parts of divided neurons, and then finds the spikes of the corrected units again in the recording. It follows the motion of the probe, which causes many of these errors.
 
-It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4 and Lupin. On simulated recordings in which the probe moves, Kilosort4 goes from 172 to 323 of 384 known neurons, and the number of bad units falls from 689 to 63. See [Results](#results).
+It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4, Lupin and DARTsort. On simulated recordings in which the probe moves, Kilosort4 goes from 172 to 323 of 384 known neurons, and the number of bad units falls from 689 to 63. See [Results](#results).
 
 > [!WARNING]
 > This is a development version. An AI model (Claude) wrote the code and ran the tests. No person has reviewed the code yet. Keep the original sorting, and compare.
@@ -58,7 +58,16 @@ With `keep_spikes=True`, units are only divided and joined, and spikes are not s
 
 - Neurons that the sorter missed completely are not searched for.
 - A few neurons that were good before can be worse afterwards. In each group of test recordings, these were up to 4 neurons.
-- An NVIDIA GPU is used when there is one. This was tested on one machine (A10G, 4 CPU cores) with two short recordings. The results agree with those of an Apple GPU: 45 against 46 of 64 neurons found, and 145 against 145 of 150. In that test, the search for spikes ran on the CPU and needed 98 and 157 seconds, against 19 and 30 seconds on a Mac Studio (M5 Max). The search now runs on NVIDIA GPUs too. Its tests pass there, and its speed is being measured.
+- Short recordings give few spikes for each neuron, and the repair needs them to make templates. In a section of 2 minutes with about 170 spikes for each known neuron, it found 77 of 100 known neurons, and Kilosort4 had found 87 (its units came from the whole recording of 45 minutes). On the whole recording, the repair raised this number from 87 to 92.
+- Speed depends on the number of units and channels, and on the processor cores as well as the GPU. Three test recordings on two machines:
+
+  | Recording | New units | Mac Studio (M5 Max) | NVIDIA A10G with 4 virtual CPU cores |
+  |---|---|---|---|
+  | 5 minutes, 64 channels | 50 | 16 s | 50 s |
+  | 3 minutes, 96 channels | 207 | 23 s | 77 s |
+  | 2 minutes, 384 channels | 600 | 72 s | 255 s |
+
+  Both machines find the same number of known neurons in each recording: 46 of 64, 145 of 150, and 77 of 100. Splitting and merging run on the CPU, so an NVIDIA machine with more cores should be faster. This was not tested.
 
 ## Results
 
@@ -74,12 +83,16 @@ Number of known neurons found (score of at least 0.8). "Best merging" is the bes
 |---|---|---|---|---|---|---|
 | MEArec simulations, moving probe | Kilosort4 | 384 | 172 | 260 | 279 | **323** |
 | MEArec simulations, moving probe | Lupin | 384 | 273 | 304 | 307 | **337** |
+| MEArec simulations, moving probe | DARTsort | 384 | 197 | 302 | 289 | **345** |
 | MEArec simulations, still probe | Kilosort4 | 192 | 156 | 159 | 169 | **173** |
 | MEArec simulations, still probe | Lupin | 192 | 169 | 169 | 166 | **182** |
+| MEArec simulations, still probe | DARTsort | 192 | 180 | **181** | 157 | **181** |
 | Simulations of the Kilosort4 paper | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,734** |
 | Real recordings with added neurons | Kilosort4 | 154 | 111 | 111 | 105 | **134** |
 
-The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), and more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
+The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), except for DARTsort on the still probe, where both find 181. It finds clearly more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
+
+DARTsort 0.5.35 ran on a Mac with small changes that its authors have not checked, and they describe this version as not ready for production. Its results here say little about how well it can work.
 
 Bad units are units with a score below 0.8 for every known neuron. They can be counted where all neurons are known. In parentheses: units that match no neuron at all (agreement below 0.2).
 
@@ -87,8 +100,10 @@ Bad units are units with a score below 0.8 for every known neuron. They can be c
 |---|---|---|---|---|
 | MEArec simulations, moving probe | Kilosort4 | 689 (316) | 310 (169) | **63** (17) |
 | MEArec simulations, moving probe | Lupin | 273 (108) | 195 (91) | **60** (10) |
+| MEArec simulations, moving probe | DARTsort | 647 (312) | 312 (193) | **48** (13) |
 | MEArec simulations, still probe | Kilosort4 | 77 (44) | 69 (42) | **15** (7) |
 | MEArec simulations, still probe | Lupin | 46 (27) | 46 (27) | **18** (11) |
+| MEArec simulations, still probe | DARTsort | 145 (136) | 137 (130) | **28** (21) |
 | Simulations of the Kilosort4 paper | Kilosort4 | 409 (106) | 365 (106) | **51** (16) |
 
 The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 636 after it.
@@ -107,4 +122,4 @@ To run the tests, clone the repository and use `pip install -e ".[test]"` and `p
 
 ## Origin
 
-The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. tidesort was tested on many of the recordings above, so results on new recordings may be lower. Ben Dichter, who asked for this work, is a coauthor of Lupin, one of the two sorters in the tables. The license is MIT.
+The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. tidesort was tested on many of the recordings above, so results on new recordings may be lower. Ben Dichter, who asked for this work, is a coauthor of Lupin, one of the three sorters in the tables. The license is MIT.
