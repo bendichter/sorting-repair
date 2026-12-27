@@ -10,11 +10,14 @@ import time
 import numpy as np
 import spikeinterface.core as sc
 from probeinterface import Probe
+
 from sorting_repair import repair_sorting
 
-B = "/Volumes/Data/spikesort-bench/"
+B = os.environ.get(
+    "SPIKESORT_BENCH", "/Volumes/Data/spikesort-bench/"
+)  # recordings and benchmark code, not in this repository
 sys.path[:0] = [B + "clean_wt/bench", B + "clean_wt"]
-from clean_one import strict  # noqa: E402
+from clean_one import strict
 
 
 def runs():
@@ -57,4 +60,13 @@ if __name__ == "__main__":
         assert r["before"]["score"] == old["before"]["score"], "the original result scores differently now"
         json.dump(r, open(out + "/result.json", "w"))
         f = [sum(x >= 0.8 for x in q["score"]) for q in (r["before"], old["after"], r["after"])]
-        print("RESULT", group, s, os.path.basename(d), "found: original, earlier version, package", *f, f"of {n}, {t:.0f} s", flush=True)
+        print(
+            "RESULT",
+            group,
+            s,
+            os.path.basename(d),
+            "found: original, earlier version, package",
+            *f,
+            f"of {n}, {t:.0f} s",
+            flush=True,
+        )

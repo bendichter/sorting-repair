@@ -4,7 +4,11 @@ import numpy as np
 import pytest
 import torch
 
-from sorting_repair import cluster as Cl, detect, metal, motion as Mo, outcome as C, preprocess, pursuit, templates as Tp
+from sorting_repair import cluster as Cl
+from sorting_repair import detect, metal, preprocess, pursuit
+from sorting_repair import motion as Mo
+from sorting_repair import outcome as C
+from sorting_repair import templates as Tp
 from sorting_repair.match import Matcher, Spilled, _pursue
 from sorting_repair.preprocess import Recording, artifacts
 from sorting_repair.repairer import _pair_job

@@ -1,6 +1,7 @@
 """Parts of one neuron are joined at the end. Separate neurons are not."""
 
 import types
+
 import numpy as np
 import pytest
 

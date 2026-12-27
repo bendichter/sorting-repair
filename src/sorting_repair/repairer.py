@@ -3,11 +3,16 @@
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import torch
 from joblib import Parallel, delayed
 from scipy.stats import poisson
-from . import cluster as Cl, detect as Dt, motion as Mo, templates as Tp
+
+from . import cluster as Cl
+from . import detect as Dt
+from . import motion as Mo
+from . import templates as Tp
 from .match import Matcher, Spilled
 from .preprocess import temporal
 
@@ -508,7 +513,7 @@ class Repairer:
         j0 = np.minimum(x.astype(int), max(nw - 2, 0))
         f = x - j0
         N = T * nw
-        from scipy.sparse import coo_matrix, diags, kron, eye
+        from scipy.sparse import coo_matrix, diags, eye, kron
         from scipy.sparse.linalg import spsolve
 
         i0 = b * nw + j0

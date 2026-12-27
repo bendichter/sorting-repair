@@ -48,7 +48,7 @@ With `keep_spikes=True`, units are only divided and joined, and spikes are not s
 
 - Neurons that the sorter missed completely are not searched for.
 - A few neurons that were good before can be worse afterwards. In each group of test recordings, these were up to 4 neurons.
-- An NVIDIA GPU is used when there is one. This was tested on one machine (A10G, 4 CPU cores) with two short recordings. The results agree with those of an Apple GPU: 45 against 46 of 64 neurons found, and 145 against 145 of 150. In that test, the search for spikes ran on the CPU and needed 98 and 157 seconds, against 19 and 30 seconds on a Mac Studio (M5 Max). The search has since been written for NVIDIA GPUs too. On a Mac it finds exactly the same spikes as the version for Apple GPUs, but it has not been run on an NVIDIA GPU yet.
+- An NVIDIA GPU is used when there is one. This was tested on one machine (A10G, 4 CPU cores) with two short recordings. The results agree with those of an Apple GPU: 45 against 46 of 64 neurons found, and 145 against 145 of 150. In that test, the search for spikes ran on the CPU and needed 98 and 157 seconds, against 19 and 30 seconds on a Mac Studio (M5 Max). The search now runs on NVIDIA GPUs too. Its tests pass there, and its speed is being measured.
 
 ## Results
 
@@ -77,17 +77,18 @@ Bad units are units with a score below 0.8 for every known neuron. They can be c
 
 The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 636 after it.
 
-`bench/known_neurons.py` made these results with this package.
+`bench/known_neurons.py` made these results with this package. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
 
 ## Installation
 
-The package is not published. From this folder:
+The package is not on PyPI. It needs Python 3.11 or newer.
 
 ```
-pip install -e ".[test]"
-pytest
+pip install git+https://github.com/bendichter/sorting-repair
 ```
+
+To run the tests, clone the repository and use `pip install -e ".[test]"` and `pytest`.
 
 ## Origin
 
-The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. Its [description of the algorithm](https://github.com/bendichter/tidesort/blob/main/ALGORITHM.md) covers the steps in detail. The license is MIT.
+The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. Its [description of the algorithm](https://github.com/bendichter/tidesort/blob/main/ALGORITHM.md) covers the steps in detail. tidesort was tested on many of the recordings above, so results on new recordings may be lower. Ben Dichter, who asked for this work, is a coauthor of Lupin, one of the two sorters in the tables. The license is MIT.

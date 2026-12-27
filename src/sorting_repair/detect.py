@@ -3,6 +3,7 @@
 import numpy as np
 import torch
 import torch.nn.functional as Fn
+
 from .preprocess import temporal
 
 NT, PRE = 61, 25

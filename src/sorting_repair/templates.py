@@ -1,7 +1,8 @@
 """Displacement-dependent templates: Gaussian-process fit of a translating field plus smooth non-translating deviation."""
 
-import numpy as np
 from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
 
 
 def neighbors(geom, n=32):

@@ -7,6 +7,7 @@ import time
 import numpy as np
 import spikeinterface.core as sc
 from probeinterface import Probe
+
 from sorting_repair import repair_sorting
 
 if __name__ == "__main__":

@@ -1,10 +1,13 @@
 """Exact greedy matching pursuit in a shared temporal basis, with per-chunk displaced templates."""
 
-import heapq, os
+import heapq
+import os
 from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import torch
 from numba import njit
+
 from . import metal, pursuit
 from .detect import PRE, half, prefetch
 from .preprocess import temporal

@@ -1,6 +1,7 @@
 """Streaming preprocessing: high-pass, common reference, temporal + local spatial whitening estimated from quiet samples."""
 
 import os
+
 import numpy as np
 import torch
 from scipy.ndimage import label
