@@ -1,0 +1,170 @@
+# Algorithm
+
+This document describes how `repair_sorting` corrects the units of a finished spike sorter. The [README](README.md) covers its use and its results.
+
+- [Overview](#overview)
+- [Demonstration](#demonstration)
+- [Causes of the errors](#causes-of-the-errors)
+- [Preparation](#preparation)
+- [Templates that move](#templates-that-move)
+- [Steps of a round](#steps-of-a-round): [match](#match), [split](#split), [merge](#merge), [follow the motion](#follow-the-motion)
+- [Final cleaning](#final-cleaning)
+- [Safety check](#safety-check)
+- [Contribution of the steps](#contribution-of-the-steps)
+- [Computation](#computation)
+- [Limits of the method](#limits-of-the-method)
+
+## Overview
+
+<img src="docs/steps.svg" width="100%" alt="The result of the sorter and the recording go in. The motion is measured and templates are made. Five rounds repeat matching, splitting, merging and following the motion. After a final cleaning and a safety check, a new sorting is returned.">
+
+The repair starts from the spike times and units of a sorter, and from the recording. It uses two ideas:
+
+1. **The template of a unit depends on the position of the probe.** When the brain moves against the probe, the package moves the templates and leaves the data as they are.
+2. **The steps are repeated.** Better templates find more spikes. More spikes show more clearly which units are mixed or divided. Correct units give better templates. One pass through the data cannot use this, so the repair makes five.
+
+The repair does not search for neurons that the sorter missed completely. Every new unit comes from the units of the sorter.
+
+## Demonstration
+
+<img src="docs/replay.svg" width="100%" alt="Animation of the spikes of six neurons, colored by the unit that holds them. Kilosort4 finds 33 of 64 neurons. After matching there are 37, after splitting 38, after merging 61, and at the end 60.">
+
+The animation shows a real run of the package on a result of Kilosort4. Every dot is one spike of a neuron whose true spike times are known. Its height shows where on the probe the spike was measured, relative to the usual place of the neuron. The color shows which unit holds the spike.
+
+- **Neurons A and B** are divided. Kilosort4 starts another unit where the probe jumps. The merge joins the parts.
+- **Neurons C and D** share a unit. The split separates them.
+- **Neuron E** misses almost half of its spikes. The match finds them, because the templates follow the probe.
+- **Neuron F** is a failure. Its spikes are close to the noise. The final cleaning leaves its unit out, and the safety check puts the original unit of Kilosort4 back.
+
+The number of units falls from 136 to 65. The number of neurons found reaches 62 in the second round, and falls to 60 in the final steps. The two neurons concerned keep more than 99.9% of their spikes in one unit, but the times of some of these spikes are shifted by about 0.3 ms. The score allows 0.2 ms. See [Limits of the method](#limits-of-the-method).
+
+The recording is a MEArec simulation with sudden steps of the probe, 64 neurons, 64 channels and 10 µV of noise. The six neurons were chosen because together they show each type of error and one failure. For each, 420 spikes are drawn. `bench/demo.py` made this picture and the one about [splitting and merging](#split).
+
+## Causes of the errors
+
+- **Divided neurons.** After a movement, the same neuron appears on other channels, with another shape and size. A sorter that groups spikes by shape can take the two shapes for two neurons.
+- **Mixed neurons.** Two neurons can look alike, above all when they are small. Their spikes then end up in one unit.
+- **Missed spikes.** Both errors make templates worse, and a worse template misses spikes.
+
+## Preparation
+
+**Filters.** The recording is high-pass filtered at 300 Hz, and the median over the channels is subtracted. It is then whitened in time, and in space over the 32 nearest channels of each channel. The noise has a standard deviation of 1 afterwards. All sizes below are in this unit.
+
+**Artifacts.** Where the mean absolute signal of a channel over 5 ms exceeds 15, the channels within 100 µm are left out until the mean falls below 3. Spikes are too short to reach this level.
+
+**Noise level.** The noise is measured again for each channel in short windows. Where it is clearly higher than usual, the threshold for spikes rises with it.
+
+**First estimate of the motion.** Spikes are detected with general shapes. They are used only here, and do not become units. For every 2 seconds, the package makes a map of their depths and sizes. It compares the maps of all pairs of times in overlapping parts of the probe, and finds the motion that agrees best with all these comparisons. The motion can differ along the probe.
+
+**First templates.** Waveforms are described by 8 basic shapes on each of the 32 channels around the unit. The first template of a unit comes from up to 300 of its spikes. It is then improved three times. Each time, the size and waveform of every spike are measured with the other spikes subtracted.
+
+## Templates that move
+
+<img src="docs/templates.svg" width="100%" alt="Four panels with the waveform of one neuron on five channels. After the brain moves, the spike lies on other channels. When the data are moved back by interpolation, the spike is smaller than the template. When the template is moved, it fits.">
+
+*A model of a spike, with 20 µm between the channels.*
+
+The usual motion correction moves the data back by interpolation between channels. This changes the shape and size of spikes, most of all when the channels are far apart. Here, the data stay as they are, and each unit has 81 templates: one for each displacement of the probe from −40 to +40 µm, in steps of 1 µm.
+
+These templates come from a Gaussian process. The waveforms of the spikes are averaged at each displacement, and the process fills the gaps. It assumes that 97% of the variance is a pattern that moves along the probe without a change, and that 3% changes with the displacement. A template can therefore be used at positions where the unit fired few spikes. Its size is limited to 4 times the usual size of the unit, so that a wrong extrapolation cannot do harm.
+
+## Steps of a round
+
+### Match
+
+<img src="docs/matching.svg" width="100%" alt="Three traces. The first is a recording with spikes of three neurons, two of which overlap. The second shows the templates of the three units at the times that were found. The third is the recording minus the templates, in which only noise is left.">
+
+*Simulated traces.*
+
+The match finds the spikes of all units again. The old spike times are not used.
+
+1. Each unit takes its template for the current position of the probe. The position is updated for every 2 seconds, or more often when the probe moves more than 1.5 µm in that time.
+2. The spike that explains most of the signal is taken first, and its template is subtracted. This repeats until no spike explains enough. The limit is a gain of 20, which is a size of about 4.5 times the noise.
+3. Spikes can be larger or smaller than their template. The size is fitted with a penalty for unusual values (standard deviation of 10%).
+4. One unit cannot have two spikes within 20 samples, which is 0.7 ms.
+
+Overlapping spikes can be found in this way, because each spike is subtracted before the next one is taken. The waveform of each spike is then measured again with all other spikes subtracted. The next steps use these clean waveforms.
+
+### Split
+
+<img src="docs/split-merge.svg" width="100%" alt="Three panels. The spikes of a mixed unit form two peaks, so it is divided. The spikes of two units of one neuron form one peak, so they are joined. The spike times of two units of one neuron never fall within 1.5 ms of each other, and those of two different neurons do.">
+
+*Units from the first round of the demonstration.*
+
+The template is subtracted from every spike of the unit. If the unit holds one neuron, only noise is left. If it holds two, the rest has a structure.
+
+1. The main directions of the rest are found. Directions that are not stronger than noise are ignored. If none is left, the unit stays whole.
+2. The spikes are divided into 8 groups. Groups are joined again when their spikes form one peak along the direction that separates them best.
+3. If two or more groups remain, the unit is divided, as in the left panel. A part needs at least 40 spikes.
+4. Parts that share a refractory period stay together. They are one neuron with a varying waveform.
+
+### Merge
+
+Pairs of units within 220 µm are compared. Their templates are compared at the positions of the probe where both units have spikes, with time shifts of up to 5 samples. Similar pairs are then tested:
+
+- **Waveforms.** The spikes of both units are placed along the difference between the two templates. One peak means one neuron, as in the middle panel. Two peaks mean two neurons.
+- **Spike times.** A neuron does not fire twice within 1.5 ms. If the spikes of two units avoid each other in this way, they come from one neuron, as in the right panel. If they fall together as often as chance predicts, the units stay apart, unless their templates are almost equal.
+- **Activity.** A jump of the probe can divide a neuron into one unit before and one after. Two units with very similar shapes that are active at different times are joined when each is the best partner of the other.
+
+The most similar pairs are joined first. The step repeats until no pair is left, up to 6 times. The thresholds are the same for all recordings and sorters.
+
+### Follow the motion
+
+The spikes now belong to better units, and can measure the motion better than the general shapes at the start. Each spike shows which displacement of its template fits best. The evidence of all spikes is combined for every 0.2 seconds, under the assumption that the motion is smooth in time and along the probe. This starts in the second round.
+
+The next match uses the new motion and the new templates.
+
+## Final cleaning
+
+The last round is only a match over the whole recording. The result is then cleaned:
+
+- **Small units** with fewer than 40 spikes, or with a template smaller than 4.5 times the noise, are left out. This is also done in every round.
+- **Echoes** are left out. Most of their spikes follow those of a larger neighbor at a fixed delay, so they are parts of its waveform. They stay in the model until here, because they are needed to subtract the large spikes completely.
+- **Spikes close to the threshold** are left out of a unit where noise is likely to outnumber true spikes. The upper half of the sizes shows how many small spikes to expect.
+- **Weak units** with a median size below 5.4 times the noise are left out.
+- **Spike times** are shifted so that the largest deflection of the template defines the time of a spike.
+- **Remaining parts** are joined when two units have nearly the same waveform at the same place, and never fire within 1.5 ms of each other although chance predicts it.
+- **Bursts** are joined. In a burst, later spikes can be so much smaller and wider that they form a unit of their own. The two units are joined when many spikes of one follow the other after 2 to 15 ms, few come in the opposite order, and the two almost never fire within 1 ms.
+
+## Safety check
+
+The cleaning can leave out a true neuron. The spike times of the original units show when this happened. An original unit is put back without changes when all of these are true:
+
+- It has 40 spikes or more.
+- No new unit has a fifth of its spikes.
+- Its spikes avoid each other: intervals of 0.5 to 2 ms are at least five times rarer than by chance (p < 0.001).
+
+Spikes that one unit has twice within 0.5 ms are removed. With `extra_outputs=True`, a table says what became of every original unit.
+
+## Contribution of the steps
+
+These numbers are neurons found by Kilosort4 in the simulations of its paper, 1,800 in total. They come from an experiment with the same steps, before this package was made. The package finds 1,734.
+
+| Steps | Neurons found |
+|---|---|
+| Kilosort4 alone | 1,434 |
+| Split only | 1,419 |
+| Merge only | 1,469 |
+| Split and merge | 1,605 |
+| Split and merge, then match again | **1,733** |
+
+Splitting alone does not help, because it also divides neurons that were whole. It needs the merge, which joins these parts again and cannot separate mixed units itself.
+
+## Computation
+
+**Long recordings.** Recordings of 30 minutes or more use a part of the data in the first three rounds: 15 to 22 minutes, spread evenly. The last two rounds use everything.
+
+**GPU.** Filters, detection and the comparison of the data with the templates run on an NVIDIA or Apple GPU when there is one. The search for spikes in the match has three versions. The CPU version takes one spike at a time. The two GPU versions take all spikes at once that are the best in their neighborhood, because spikes that share no channels or lie far apart in time do not affect each other. `metal.py` has the version for Apple GPUs, and `pursuit.py` the one for NVIDIA. The split and the merge run on the CPU.
+
+**Fixed spikes.** With `keep_spikes=True`, three rounds of splitting, merging and following the motion are made, and the spikes are not searched for again. The final cleaning is then limited to joining remaining parts and bursts.
+
+## Limits of the method
+
+- **Missed neurons.** A neuron without a unit in the original result stays missing.
+- **Range of the motion.** Templates cover ±40 µm. The package warns when the probe moves further.
+- **Spike times.** The time of a spike is defined with one shift for each unit. If the shape of a neuron changes with the position of the probe, some of its spikes can be shifted by about 0.3 ms.
+- **Few channels.** The tests need waveforms on many channels. On tetrodes, the repair is weak.
+- **Changes over time.** Waveforms can change with the position of the probe, but a slow change for another reason is not modeled.
+- **Thresholds.** They were chosen together, on some of the recordings in the [results](README.md#results).
+
+The steps were first developed for [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model.

@@ -7,6 +7,16 @@ It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) o
 > [!WARNING]
 > This is a development version. An AI model (Claude) wrote the code and ran the tests. No person has reviewed the code yet. Keep the original sorting, and compare.
 
+## Algorithm
+
+<img src="docs/steps.svg" width="100%" alt="The result of the sorter and the recording go in. The motion is measured and templates are made. Five rounds repeat matching, splitting, merging and following the motion. After a final cleaning and a safety check, a new sorting is returned.">
+
+The animation shows a real repair of a Kilosort4 result. Every dot is one spike, and its color shows which unit holds the spike.
+
+<img src="docs/replay.svg" width="100%" alt="Animation of the spikes of six neurons, colored by the unit that holds them. Kilosort4 finds 33 of 64 neurons. After matching there are 37, after splitting 38, after merging 61, and at the end 60.">
+
+[ALGORITHM.md](ALGORITHM.md) explains each step and this example.
+
 ## Use
 
 ```python
@@ -97,4 +107,4 @@ To run the tests, clone the repository and use `pip install -e ".[test]"` and `p
 
 ## Origin
 
-The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. Its [description of the algorithm](https://github.com/bendichter/tidesort/blob/main/ALGORITHM.md) covers the steps in detail. tidesort was tested on many of the recordings above, so results on new recordings may be lower. Ben Dichter, who asked for this work, is a coauthor of Lupin, one of the two sorters in the tables. The license is MIT.
+The steps were first developed as parts of [tidesort](https://github.com/bendichter/tidesort), a complete spike sorter that was also written by an AI model. tidesort was tested on many of the recordings above, so results on new recordings may be lower. Ben Dichter, who asked for this work, is a coauthor of Lupin, one of the two sorters in the tables. The license is MIT.
