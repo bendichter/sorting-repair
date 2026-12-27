@@ -48,7 +48,7 @@ With `keep_spikes=True`, units are only divided and joined, and spikes are not s
 
 - Neurons that the sorter missed completely are not searched for.
 - A few neurons that were good before can be worse afterwards. In each group of test recordings, these were up to 4 neurons.
-- An NVIDIA GPU is used when there is one, but this has never been tested. An Apple GPU and the CPU have been tested.
+- An NVIDIA GPU is used when there is one. This was tested on one machine (A10G, 4 CPU cores) with two short recordings. The results agree with those of an Apple GPU: 45 against 46 of 64 neurons found, and 145 against 145 of 150. In that test, the search for spikes ran on the CPU and needed 98 and 157 seconds, against 19 and 30 seconds on a Mac Studio (M5 Max). The search has since been written for NVIDIA GPUs too. On a Mac it finds exactly the same spikes as the version for Apple GPUs, but it has not been run on an NVIDIA GPU yet.
 
 ## Results
 

@@ -5,12 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 from numba import njit
-from . import metal
+from . import metal, pursuit
 from .detect import PRE, half, prefetch
 from .preprocess import temporal
 
 BL = 32  # time-block length used to index maxima
-GPU_UNITS = 150  # with fewer units, matching on the CPU is as fast
+GPU_UNITS = dict(mps=150, cuda=1)  # with fewer units, matching on the CPU is as fast
 
 
 @njit(cache=True, nogil=True, fastmath={"nnan", "nsz", "reassoc"})
@@ -406,9 +406,11 @@ class Matcher:
                 a, b = int(chans[q].min()), int(chans[q].max()) + 1
                 self.parts.append((torch.tensor(q, device=dev).long(), a, b))
         self._cache = {}
+        kind = torch.device(dev).type
+        own = metal.Pursuit if kind == "mps" else pursuit.Pursuit
         self.gpu = (
-            metal.Pursuit(chans, self.ptr, self.idx, self.src, self.inv, self.WW, C, self.lam, refr, nt, dev)
-            if torch.device(dev).type == "mps" and gpu and K >= GPU_UNITS
+            own(chans, self.ptr, self.idx, self.src, self.inv, self.WW, C, self.lam, refr, nt, dev)
+            if gpu and K >= GPU_UNITS.get(kind, np.inf)
             else None
         )
 

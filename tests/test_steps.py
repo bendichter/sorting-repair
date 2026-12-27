@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from sorting_repair import cluster as Cl, detect, metal, motion as Mo, outcome as C, preprocess, templates as Tp
+from sorting_repair import cluster as Cl, detect, metal, motion as Mo, outcome as C, preprocess, pursuit, templates as Tp
 from sorting_repair.match import Matcher, Spilled, _pursue
 from sorting_repair.preprocess import Recording, artifacts
 from sorting_repair.repairer import _pair_job
@@ -297,13 +297,24 @@ def test_matching_finds_spikes_and_measures_given_ones_alike(small):
     assert np.allclose(g["am"], r["am"][o], atol=0.02) and np.abs(g["F"] - r["F"][o]).max() < 0.5
 
 
-@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
-def test_apple_gpu_finds_the_same_spikes(small, monkeypatch):
-    monkeypatch.setattr("sorting_repair.match.GPU_UNITS", 1)
+GPU = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else None
+
+
+@pytest.mark.parametrize(
+    "device, own",
+    [
+        ("cpu", pursuit.Pursuit),
+        pytest.param("cuda", pursuit.Pursuit, marks=pytest.mark.skipif(GPU != "cuda", reason="needs an NVIDIA GPU")),
+        pytest.param("mps", metal.Pursuit, marks=pytest.mark.skipif(GPU != "mps", reason="needs an Apple GPU")),
+    ],
+)
+def test_taking_many_spikes_at_once_finds_the_same_spikes(small, monkeypatch, device, own):
     matcher, st, _ = small
-    m = matcher("mps")
-    assert isinstance(m.gpu, metal.Pursuit)
-    a, b = m.run(features=True), matcher("cpu").run(features=True)
+    b = matcher("cpu").run(features=True)
+    monkeypatch.setattr("sorting_repair.match.GPU_UNITS", dict(cpu=1, cuda=1, mps=1))
+    m = matcher(device)
+    assert isinstance(m.gpu, own)
+    a = m.run(features=True)
     both = pairs(a) & pairs(b)
     assert len(both) > 0.99 * len(st) and max(len(a["st"]), len(b["st"])) < 1.01 * len(both)
 
