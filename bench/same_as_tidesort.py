@@ -1,6 +1,9 @@
 """same_as_tidesort.py <recording folder> <sorting folder, relative> <folder with the result of `tidesort clean`, relative>: runs repair_sorting through SpikeInterface objects and compares the result with that of the program that was benchmarked"""
 
-import json, sys, time
+import os
+import sys
+import time
+
 import numpy as np
 import spikeinterface.core as sc
 from probeinterface import Probe
