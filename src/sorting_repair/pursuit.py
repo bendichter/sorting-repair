@@ -36,7 +36,8 @@ class Pursuit:
             D[torch.arange(self.K, device=self.dev)[:, None], self.ch] = X
             for a in range(0, len(self.idx), 40000):
                 j, k = self.idx[a : a + 40000], self.src[a : a + 40000]
-                G[u, a : a + 40000] = (D[j].transpose(1, 2) @ D[k]).reshape(len(j), -1) @ self.WW
+                H = D[j[:, None], self.ch[k]].transpose(1, 2) @ X[k]  # only the channels of unit k
+                G[u, a : a + 40000] = H.reshape(len(j), -1) @ self.WW
         return G
 
     def run(self, B, G, TA, bs, H, t0, nb):

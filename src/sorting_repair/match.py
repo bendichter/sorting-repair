@@ -449,7 +449,8 @@ class Matcher:
         out = []
         for a in range(0, len(self.tj), 40000):
             j, k = self.tj[a : a + 40000], self.tk[a : a + 40000]
-            H = D[j].transpose(1, 2) @ D[k]  # (pairs, P, P)
+            c = self.cht[k]  # only the channels of unit k
+            H = D[j[:, None], c].transpose(1, 2) @ D[k[:, None], c]  # (pairs, P, P)
             out.append(H.reshape(len(j), -1) @ self.wwt)
         G = torch.cat(out).cpu().numpy()
         if len(self._cache) > 4:
