@@ -2,7 +2,7 @@
 
 Repairs the units of a finished spike sorter. It divides units that contain several neurons, joins the parts of divided neurons, and then finds the spikes of the corrected units again in the recording. It follows the motion of the probe, which causes many of these errors.
 
-It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4 and Lupin.
+It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4 and Lupin. On simulated recordings in which the probe moves, Kilosort4 goes from 172 to 323 of 384 known neurons, and the number of bad units falls from 689 to 63. See [Results](#results).
 
 > [!WARNING]
 > This is a development version. An AI model (Claude) wrote the code and ran the tests. No person has reviewed the code yet. Keep the original sorting, and compare.
@@ -51,6 +51,15 @@ With `keep_spikes=True`, units are only divided and joined, and spikes are not s
 - An NVIDIA GPU is used when there is one. This was tested on one machine (A10G, 4 CPU cores) with two short recordings. The results agree with those of an Apple GPU: 45 against 46 of 64 neurons found, and 145 against 145 of 150. In that test, the search for spikes ran on the CPU and needed 98 and 157 seconds, against 19 and 30 seconds on a Mac Studio (M5 Max). The search now runs on NVIDIA GPUs too. Its tests pass there, and its speed is being measured.
 
 ## Results
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/results-dark.png">
+  <img src="docs/results-light.png" alt="Six panels, one for each group of recordings and sorter. In each, the curve of the scores after the repair stays high for more neurons than the original result and the best automatic merging. Bars below the curves show fewer bad units after the repair. The tables below give the numbers.">
+</picture>
+
+Each curve shows the scores of all known neurons, sorted from best to worst. The score is 1 minus the share of missed spikes and the share of wrong spikes. A neuron counts as found when its score is at least 0.8. Where the gray curve cannot be seen, it lies under the orange one.
+
+The bars count the bad units, on their own scale in each panel. The strong part of a bar counts units that match no neuron. The pale part counts pieces of a neuron and mixtures of several.
 
 Number of known neurons found (score of at least 0.8). "Best merging" is the best of ten versions of `auto_merge_units` in SpikeInterface 0.106.2: five presets, with and without motion correction before. The best version was chosen with the known neurons, separately for each row, which favors it. In the next column, the spikes were then found again with the matching of this package.
 
