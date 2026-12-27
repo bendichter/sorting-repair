@@ -145,7 +145,21 @@ class Detector:
         S = np.stack([np.exp(-(d**2) / (2 * s**2)) for s in sizes])
         S[S < 0.02] = 0
         S /= np.linalg.norm(S, axis=2, keepdims=True)
-        self.S = torch.tensor(S, dtype=torch.float32, device=dev)
+        # Each filter covers few channels, so only these are used. blocks: groups of channels, the range that each filter size
+        # needs for them, and the filters. near, weight: the channels that the filters of a channel need, and their values.
+        self.blocks = []
+        for c in range(0, len(g), 32):
+            for x in S[:, c : c + 32]:
+                a = np.flatnonzero(x.any(0))
+                a, b = int(a[0]), int(a[-1]) + 1
+                self.blocks.append(
+                    (slice(c, c + 32), slice(a, b), torch.tensor(x[:, a:b], dtype=torch.float32, device=dev))
+                )
+        near = np.argsort(-S.max(0), axis=1, kind="stable")[:, : int((S.max(0) > 0).sum(1).max())]
+        self.near = torch.tensor(near, device=dev)
+        self.weight = torch.tensor(
+            np.take_along_axis(S, near[None], 2), dtype=torch.float32, device=dev
+        )  # (sizes, C, near)
         self.nb = _nbidx(d, radius, dev)
         self.wt = torch.tensor(W[:, None], device=dev)
         self.Ut = torch.tensor(U, device=dev)
@@ -156,30 +170,30 @@ class Detector:
         rec = self.rec
         if Y is None:
             Y = temporal(rec.chunk(i), self.wt)
-        Z = (self.Ut @ Y).transpose(0, 1).contiguous()
-        H = Z[..., ::2].contiguous()
-        best = torch.zeros((rec.nc, H.shape[-1]), device=rec.dev)  # (J,C,T); search every other sample
-        for s in self.S:
-            for z in H:
-                best = torch.maximum(best, s @ z)
+        n = Y.shape[2]
+        H = self.Ut @ Y[..., ::2]  # (C, J, T); search every other sample
+        J, T = H.shape[1:]
+        H = H.reshape(rec.nc, J * T)
+        best = torch.zeros((rec.nc, T), device=rec.dev)
+        for c, near, s in self.blocks:
+            best[c] = torch.maximum(best[c], (s @ H[near]).view(-1, J, T).amax(1))
         pk = _localmax(best, self.dt // 2, self.nb) & (best > self.thr * 0.95)
         c, t = torch.nonzero(pk, as_tuple=True)
         t = t * 2
-        k = (t > 1) & (t < Z.shape[-1] - 2)
+        k = (t > 1) & (t < n - 2)
         c, t = c[k], t[k]
         sc = torch.zeros((len(c), 3), device=rec.dev)  # refine candidates at full rate
         for q in range(0, len(c), 4096):
-            z = Z[:, :, (t[q : q + 4096, None] + torch.arange(-1, 2, device=rec.dev)).ravel()].reshape(
-                len(Z), rec.nc, -1, 3
-            )
-            for s in self.S:
-                sc[q : q + 4096] = torch.maximum(
-                    sc[q : q + 4096], torch.einsum("nc,jcno->jno", s[c[q : q + 4096]], z).amax(0)
-                )
+            d = c[q : q + 4096]
+            at = t[q : q + 4096, None] + torch.arange(-1, 2, device=rec.dev)
+            z = Y[self.near[d][:, :, None], :, at[:, None]] @ self.Ut.T  # (n, near, 3, J)
+            z = z.permute(3, 0, 1, 2)
+            for w in self.weight:
+                sc[q : q + 4096] = torch.maximum(sc[q : q + 4096], (w[d][None, :, None] @ z)[:, :, 0].amax(0))
         v, o = sc.max(1)
         t = t + o - 1
         k = (
-            (v > self.thr * torch.from_numpy(rec.noise(i, Z.shape[-1])).to(rec.dev)[c, t])
+            (v > self.thr * torch.from_numpy(rec.noise(i, n)).to(rec.dev)[c, t])
             & (t >= rec.PAD - PRE)
             & (t < rec.PAD - PRE + rec.STEP)
         )
