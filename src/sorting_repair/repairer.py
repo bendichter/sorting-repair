@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import torch
-from joblib import Parallel, delayed
+from numba import njit
 from scipy.stats import poisson
 
 from . import cluster as Cl
@@ -15,50 +15,95 @@ from . import motion as Mo
 from . import templates as Tp
 from .match import Matcher, Spilled
 from .preprocess import temporal
+from .templates import WORKERS
 
 BINS = np.arange(-40, 41, 2.0)  # displacements at which spikes are averaged, in um
 GRID = np.arange(-40, 40.5, 1.0)  # displacements at which every unit has a template, in um
 
 
-def _pair_job(ks, TG, ch, z, nrg, occ, n, SH, max_d, nc):
-    """Candidate merges (distance, k, j, shift, shape similarity, close, size) of each unit k in ks with later units. TG: templates (K, displacements, L, P)."""
-    c0 = TG.shape[1] // 2
-    res = []
-    for k in ks:
-        out = []
-        inv = np.full(nc, -1)
-        inv[ch[k]] = np.arange(ch.shape[1])
-        for j in k + 1 + np.flatnonzero((np.abs(z[k] - z[k + 1 :]) <= 220) & (n[k + 1 :] > 0)) if n[k] else ():
-            j = int(j)
-            m = inv[ch[j]]
-            b = np.flatnonzero(m >= 0)
-            a = m[b]
-            if len(a) < min(8, ch.shape[1]):
-                continue
-            Tk, Tj = TG[k][:, a], TG[j][:, b]
-            ek, ej = (Tk**2).sum((1, 2)), (Tj**2).sum((1, 2))
-            if min(ek[c0] / nrg[k][c0] ** 2, ej[c0] / nrg[j][c0] ** 2) < 0.5:
-                continue  # what they share is only a small part of one of them
-            ek, ej = ek + 1e-6, ej + 1e-6
-            Hg = np.einsum("glp,glq->gpq", Tj, Tk)
-            w = np.sqrt(occ[k] * occ[j])
-            w = w / w.sum()
-            H = np.einsum("g,gpq->pq", w, Hg)
-            nk, nj = (w * ek).sum(), (w * ej).sum()
-            nm = np.sqrt(min(nk, nj))
-            mx = max(max_d, 0.42 * nm)  # compare where both were observed
-            D = {q: nk + nj - 2 * (SH[q] * H).sum() for q in SH}
-            q = min(D, key=D.get)
-            close = D[q] < mx**2
-            co = {u: ((Hg * SH[u]).sum((1, 2)) / np.sqrt(ek * ej)).max() for u in SH}
-            qc = max(
-                co, key=co.get
-            )  # shape similarity where the pair agrees best (insensitive to shrinkage of extrapolated templates)
-            if close or co[qc] > 0.8:
-                q = q if close else qc
-                out.append((np.sqrt(max(D[q], 0)), k, j, q, co[qc], close, nm))
-        res.append((k, out))
-    return res
+@njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
+def _pair_job(k, TG, ch, z, nrg, occ, n, SH, max_d, nc):
+    """Candidate merges of unit k with later units: rows of (distance, k, j, shift, shape similarity, close, size).
+    TG: templates (K, displacements, L, P). SH (shifts, P, P): coefficients of shifted waveforms, for shifts from -(len(SH) // 2)."""
+    K, G, L, P = TG.shape
+    c0, half = G // 2, len(SH) // 2
+    out = []
+    if not n[k]:
+        return out
+    inv = np.full(nc, -1)
+    inv[ch[k]] = np.arange(L)
+    a, b = np.empty(L, np.int64), np.empty(L, np.int64)
+    ek, ej, w = np.empty(G), np.empty(G), np.empty(G)
+    Hg = np.empty((G, P, P))
+    for j in range(k + 1, K):
+        if not n[j] or np.abs(z[k] - z[j]) > 220:
+            continue
+        m = 0
+        for i in range(L):
+            if inv[ch[j, i]] >= 0:
+                a[m], b[m] = inv[ch[j, i]], i
+                m += 1
+        if m < min(8, L):
+            continue
+        for g in range(G):
+            x = y = 0.0
+            for i in range(m):
+                for q in range(P):
+                    x += TG[k, g, a[i], q] ** 2
+                    y += TG[j, g, b[i], q] ** 2
+            ek[g], ej[g] = x, y
+        if min(ek[c0] / nrg[k, c0] ** 2, ej[c0] / nrg[j, c0] ** 2) < 0.5:
+            continue  # what they share is only a small part of one of them
+        Hg[:] = 0
+        for g in range(G):
+            ek[g] += 1e-6
+            ej[g] += 1e-6
+            w[g] = np.sqrt(occ[k, g] * occ[j, g])
+            for i in range(m):
+                for p in range(P):
+                    v = TG[j, g, b[i], p]
+                    for q in range(P):
+                        Hg[g, p, q] += v * TG[k, g, a[i], q]
+        w /= w.sum()
+        nk, nj = (w * ek).sum(), (w * ej).sum()
+        nm = np.sqrt(min(nk, nj))
+        mx = max(max_d, 0.42 * nm)  # compare where both were observed
+        D, q, co, qc = np.inf, 0, -np.inf, 0
+        for u in range(len(SH)):
+            e, c = 0.0, -np.inf
+            for g in range(G):
+                h = (Hg[g] * SH[u]).sum()
+                e += w[g] * h
+                c = max(c, h / np.sqrt(ek[g] * ej[g]))
+            d = nk + nj - 2 * e
+            if d < D:
+                D, q = d, u
+            if (
+                c > co
+            ):  # shape similarity where the pair agrees best (insensitive to shrinkage of extrapolated templates)
+                co, qc = c, u
+        close = D < mx**2
+        if close or co > 0.8:
+            q = q if close else qc
+            e = 0.0
+            for g in range(G):
+                e += w[g] * (Hg[g] * SH[q]).sum()
+            out.append((np.sqrt(max(nk + nj - 2 * e, 0.0)), k, j, q - half, co, close, nm))
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
+def _along(F, g, c, w, mid, norm):
+    """Projection of waveforms F (n, L, P) at the channels c on directions w (displacements, channels, P), one for the displacement g of each spike."""
+    out = np.empty(len(F), np.float32)
+    for i in range(len(F)):
+        u = g[i]
+        x = np.float32(0)
+        for m in range(len(c)):
+            for p in range(F.shape[2]):
+                x += F[i, c[m], p] * w[u, m, p]
+        out[i] = (x - mid[u]) / norm[u]
+    return out
 
 
 class Repairer:
@@ -286,15 +331,26 @@ class Repairer:
         """Find the spikes of the current units."""
         return self.matcher().run(chunks, features=features, spill=self.spill)
 
-    def refit(self, r):
-        """Estimate the templates again from the waveforms in r."""
+    def refit(self, r, units=None):
+        """Estimate the templates again from the waveforms in r: of all units, or only of those whose spikes changed."""
         K = len(self.TT)
         d = self.motion.at(r["st"], self.depth[r["cl"]])
         r["d"] = d
         db = np.clip(np.round((d - BINS[0]) / 2), 0, len(BINS) - 1).astype(int)
-        S, N = Tp.bin_stats(r["F"], r["cl"], db, K, len(BINS))
-        self.TT = Tp.fit(S, N, self.chans[self.pk], self.rec.geom, BINS, GRID)
-        self.n = N.sum(1).astype(int)
+        self.n = np.bincount(r["cl"], minlength=K)
+        F, cl = r["F"], r["cl"]
+        u = np.arange(K) if units is None else np.unique(units)
+        if len(u) < K:
+            m = np.full(K, -1)
+            m[u] = np.arange(len(u))
+            j = np.flatnonzero(m[cl] >= 0)
+            F, cl, db = F[j], m[cl[j]], db[j]
+        S, N = Tp.bin_stats(F, cl, db, len(u), len(BINS))
+        T = Tp.fit(S, N, self.chans[self.pk[u]], self.rec.geom, BINS, GRID)
+        if len(u) < K:
+            self.TT[u] = T
+        else:
+            self.TT = T
 
     def keep(self, r, k):
         """Keep units in mask k, renumbering spikes in r."""
@@ -337,7 +393,7 @@ class Repairer:
                 out.append(j[lab == b])
             return out
 
-        with ThreadPoolExecutor(12) as ex:
+        with ThreadPoolExecutor(WORKERS) as ex:
             res = list(ex.map(one, range(len(self.TT))))
         new = [(k, s) for k, x in enumerate(res) if x for s in x]
         if new:
@@ -348,7 +404,7 @@ class Repairer:
             self.pk = np.r_[self.pk, self.pk[src]]
             self.depth = np.r_[self.depth, self.depth[src]]
             self.TT = np.concatenate([self.TT, self.TT[src]])
-            self.refit(r)
+            self.refit(r, np.r_[src, np.arange(K, K + len(new))])
         return len(new)
 
     def _common(self, k, j):
@@ -400,33 +456,30 @@ class Repairer:
         occ = occ / np.maximum(occ.sum(1, keepdims=True), 1) + 1e-3
         pk = self.chans[self.pk]
         TG = self.TT[:, gs]
-        args = (TG, pk, z[:, 1], nrg, occ, self.n, SH, max_d, self.rec.nc)
-        if K < 200:
-            C = _pair_job(range(K), *args)
-        else:  # processes: thousands of small array operations per unit would keep threads waiting for each other
-            C = [c for x in Parallel(12)(delayed(_pair_job)(range(a, K, 96), *args) for a in range(96)) for c in x]
-        C = [p for _, x in sorted(C, key=lambda c: c[0]) for p in x]
+        shifts = np.stack([SH[q] for q in range(-max_shift, max_shift + 1)])
+        args = (TG, pk, z[:, 1], nrg, occ, self.n, shifts, max_d, self.rec.nc)
+        with ThreadPoolExecutor(WORKERS) as ex:
+            C = [p for x in ex.map(lambda k: _pair_job(k, *args), range(K)) for p in x]
 
         def test(p):
             D, k, j, q, co, close, nm = p
             a, b = self._common(k, j)
             pr = []
+            Tk, Tj = self.TT[k][:, a], self.TT[j][:, b] @ SH[q]
+            w = Tk - Tj
+            mid, norm = ((Tk + Tj) / 2 * w).sum((1, 2)), np.sqrt((w**2).sum((1, 2)) + 1e-9)
             sk, sj = o[e[k] : e[k + 1]], o[e[j] : e[j + 1]]
             f = min(1, 8000 / max(len(sk), len(sj)))
             rg = np.random.default_rng(k * 7919 + j)
-            for s, c, M in ((sk, a, None), (sj, b, SH[q])):
+            for s, c, v in ((sk, a, w), (sj, b, w @ SH[q].T)):
                 s = s if f == 1 else rg.choice(s, max(min(30, len(s)), int(f * len(s))), False)
                 gi = np.clip(np.round(r["d"][s] - g[0]), 0, len(g) - 1).astype(int)
-                Tk, Tj = self.TT[k][gi][:, a], self.TT[j][gi][:, b] @ SH[q]
-                w = Tk - Tj
-                F = r["F"][s][:, c].astype("f4")
-                F = F if M is None else F @ M
-                pr.append(((F - (Tk + Tj) / 2) * w).sum((1, 2)) / np.sqrt((w**2).sum((1, 2)) + 1e-9))
+                pr.append(_along(r["F"][s].astype("f4"), gi, c, np.ascontiguousarray(v), mid, norm))
             v = Cl.valley(np.concatenate(pr))[0]
             rf, x = Cl.refractory(r["st"][sk], np.sort(r["st"][sj] - q))
             return D, k, j, q, v, rf, x, co, nm, close, self._time_overlap(r["st"][sk], r["st"][sj])
 
-        with ThreadPoolExecutor(12) as ex:
+        with ThreadPoolExecutor(WORKERS) as ex:
             T = list(ex.map(test, C))
         self.pairs = T
         used = np.zeros(K, bool)
@@ -468,7 +521,7 @@ class Repairer:
             i = np.argsort(r["st"], kind="stable")
             for q in list(r):
                 r[q] = r[q].view(i) if isinstance(r[q], Spilled) else r[q][i]
-            self.refit(r)
+            self.refit(r, np.flatnonzero(used))
             self.keep(r, self.n > 0)
         return nm
 
@@ -585,7 +638,7 @@ class Repairer:
                     return True
             return False
 
-        with ThreadPoolExecutor(12) as ex:
+        with ThreadPoolExecutor(WORKERS) as ex:
             return np.array(list(ex.map(one, range(K))), bool)
 
     def trim(self, r, step=0.25, top=7.5):

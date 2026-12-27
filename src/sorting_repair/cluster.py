@@ -2,27 +2,65 @@
 
 import numpy as np
 from numba import njit
-from scipy.ndimage import gaussian_filter1d
 
 
 def valley(x, bw=0.35, step=0.15):
     """Depth of the deepest valley in the density of x (units of noise sd): 0 unimodal, 1 fully separated.
     Valleys shallower than counting noise do not count."""
-    if len(x) < 10:
+    return _valley(np.asarray(x, "f8"), bw, step)
+
+
+# The functions below are compiled, and release Python's lock. With numpy calls instead, threads spend their time waiting for each other.
+
+
+@njit(cache=True, nogil=True)
+def _valley(x, bw, step):
+    n = len(x)
+    if n < 10:
         return 0.0, 0.0
-    lo, hi = np.percentile(x, [0.1, 99.9])
-    bw = max(bw, 0.9 * min(x.std(), 3) * len(x) ** -0.2 * 0.8)
-    e = np.arange(lo - 4 * bw, hi + 4 * bw + step, step)
-    h = gaussian_filter1d(np.histogram(x, e)[0].astype("f8"), bw / step)
-    c = (e[1:] + e[:-1]) / 2
-    if len(h) < 5:
+    lo, hi = np.percentile(x, np.array([0.1, 99.9]))
+    bw = max(bw, 0.9 * min(x.std(), 3.0) * n**-0.2 * 0.8)
+    start = lo - 4 * bw
+    m = int(np.ceil((hi + 4 * bw + step - start) / step)) - 1  # number of bins
+    if m < 5:
         return 0.0, 0.0
-    L, R = np.maximum.accumulate(h), np.maximum.accumulate(h[::-1])[::-1]
-    m = np.minimum(L, R)
+    f = np.zeros(m)
+    for v in x:
+        i = int(np.floor((v - start) / step))
+        if 0 <= i < m:
+            f[i] += 1
+    sd = bw / step  # smoothed with a Gaussian kernel, reflected at the ends
+    q = int(4 * sd + 0.5)
+    k = np.exp(-0.5 * (np.arange(-q, q + 1) / sd) ** 2)
+    k /= k.sum()
+    h = np.zeros(m)
+    for i in range(m):
+        if f[i]:
+            for j in range(-q, q + 1):
+                u = i + j
+                if 0 <= u < m:
+                    h[u] += f[i] * k[j + q]
+    # the ends are 4 bw away from almost all values, so what a reflection adds there is found directly
+    for i in range(min(q, m)):
+        for e, u in ((i, -1 - i), (m - 1 - i, m + i)):
+            if f[e]:
+                for j in range(-q, q + 1):
+                    if 0 <= u + j < m:
+                        h[u + j] += f[e] * k[j + q]
+    R = np.empty(m)
+    top = 0.0
+    for i in range(m - 1, -1, -1):
+        top = max(top, h[i])
+        R[i] = top
     neff = 2 * np.sqrt(np.pi) * bw / step  # counts pooled by the kernel
-    v = (m - h - 2.0 * np.sqrt(np.maximum(m, h) / neff + 1e-9)) / np.maximum(m, 1e-9)
-    i = int(np.argmax(v))
-    return max(0.0, float(v[i])), float(c[i])
+    best, at, top = -np.inf, 0, 0.0
+    for i in range(m):
+        top = max(top, h[i])
+        w = min(top, R[i])
+        v = (w - h[i] - 2.0 * np.sqrt(max(w, h[i]) / neff + 1e-9)) / max(w, 1e-9)
+        if v > best:
+            best, at = v, i
+    return max(0.0, best), start + (at + 0.5) * step
 
 
 @njit(cache=True, nogil=True)
@@ -50,18 +88,61 @@ def refractory(a, b, near=45, dead=0, w0=600, w1=3000):
     return n0 / max(exp, 1e-9), exp
 
 
+@njit(cache=True, nogil=True)
+def _moments(x):
+    """Mean (d) and covariance (d, d) of x (n, d)."""
+    n, d = x.shape
+    m = np.zeros(d)
+    for i in range(n):
+        for a in range(d):
+            m[a] += x[i, a]
+    m /= n
+    C = np.zeros((d, d))
+    v = np.empty(d)
+    for i in range(n):
+        for a in range(d):
+            v[a] = x[i, a] - m[a]
+        for a in range(d):
+            for b in range(a + 1):
+                C[a, b] += v[a] * v[b]
+    for a in range(d):
+        for b in range(a + 1):
+            C[a, b] /= max(n - 1, 1)
+            C[b, a] = C[a, b]
+    return m, C
+
+
+@njit(cache=True, nogil=True)
+def _lda(x, y, ridge):
+    nx, ny, d = len(x), len(y), x.shape[1]
+    mx, Cx = _moments(x)
+    my, Cy = _moments(y)
+    C = (Cx * nx + Cy * ny) / (nx + ny) if nx > 3 and ny > 3 else np.eye(d)
+    w = np.linalg.solve(C + ridge * np.eye(d) * np.trace(C) / d, mx - my)
+    q = 0.0
+    for a in range(d):
+        for b in range(d):
+            q += w[a] * C[a, b] * w[b]
+    w /= np.sqrt(q) + 1e-9
+    out = np.zeros(nx + ny)
+    for i in range(nx):
+        for a in range(d):
+            out[i] += x[i, a] * w[a]
+    for i in range(ny):
+        for a in range(d):
+            out[nx + i] += y[i, a] * w[a]
+    return out
+
+
 def lda(x, y, ridge=0.5):
     """Direction separating two groups, scaled so pooled within-group sd is ~1. Returns projections."""
-    m = x.mean(0) - y.mean(0)
-    C = (
-        (np.cov(x.T) * len(x) + np.cov(y.T) * len(y)) / (len(x) + len(y))
-        if len(x) > 3 and len(y) > 3
-        else np.eye(x.shape[1])
-    )
-    C = np.atleast_2d(C)
-    w = np.linalg.solve(C + ridge * np.eye(len(C)) * np.trace(C) / len(C), m)
-    s = np.sqrt(w @ C @ w) + 1e-9
-    return x @ w / s, y @ w / s
+    q = _lda(np.ascontiguousarray(x), np.ascontiguousarray(y), ridge)
+    return q[: len(x)], q[len(x) :]
+
+
+@njit(cache=True, nogil=True)
+def _separation(x, y, ridge):
+    return _valley(_lda(x, y, ridge), 0.35, 0.15)[0]
 
 
 def pair_valley(A, B, cap=3000, local=4, rng=None, ridge=0.5):
@@ -76,8 +157,7 @@ def pair_valley(A, B, cap=3000, local=4, rng=None, ridge=0.5):
     if len(B) > local * len(A):
         m = A.mean(0)
         B = B[np.argpartition(((B - m) ** 2).sum(1), local * len(A) - 1)[: local * len(A)]]
-    p, q = lda(A, B, ridge)
-    return valley(np.r_[p, q])[0]
+    return _separation(np.ascontiguousarray(A), np.ascontiguousarray(B), ridge)
 
 
 def merge_unimodal(X, lab, thr=0.25, cap=3000, rng=None, n_try=6, local=10**9, ridge=0.5):
@@ -113,6 +193,36 @@ def merge_unimodal(X, lab, thr=0.25, cap=3000, rng=None, n_try=6, local=10**9, r
     return lab
 
 
+@njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
+def _lloyd(X, c, it):
+    """Rounds of k-means from the centers c (k, d). Returns the group of each row of X (n, d)."""
+    n, d = X.shape
+    k = len(c)
+    lab = np.zeros(n, np.int64)
+    c2, num = np.empty(k, X.dtype), np.empty(k, np.int64)
+    for _ in range(it):
+        for j in range(k):
+            c2[j] = (c[j] ** 2).sum()
+        new = np.zeros((k, d))
+        num[:] = 0
+        for i in range(n):
+            best, at = np.inf, 0
+            for j in range(k):
+                v = c2[j]
+                for a in range(d):
+                    v -= 2 * X[i, a] * c[j, a]
+                if v < best:
+                    best, at = v, j
+            lab[i] = at
+            num[at] += 1
+            for a in range(d):
+                new[at, a] += X[i, a]
+        for j in range(k):
+            if num[j]:
+                c[j] = new[j] / num[j]
+    return lab
+
+
 def kmeans(X, k, rng, it=15):
     c = X[rng.integers(len(X))][None]
     d = ((X - c[0]) ** 2).sum(1)
@@ -120,12 +230,7 @@ def kmeans(X, k, rng, it=15):
         j = rng.choice(len(X), p=d / d.sum())
         c = np.vstack([c, X[j]])
         d = np.minimum(d, ((X - X[j]) ** 2).sum(1))
-    for _ in range(it):
-        l = ((c**2).sum(1)[None] - 2 * X @ c.T).argmin(1)
-        n = np.bincount(l, minlength=k)
-        for j in np.flatnonzero(n):
-            c[j] = X[l == j].mean(0)
-    return l
+    return _lloyd(np.ascontiguousarray(X), c, it)
 
 
 def split_unit(E, st, rng, max_n=12000, min_n=40, k=8, thr=0.3):
