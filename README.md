@@ -56,16 +56,28 @@ Number of known neurons found (score of at least 0.8). "Best merging" is the bes
 
 | Recordings | Sorter | Neurons | Sorter alone | Best merging | Merging, then matching | Repair |
 |---|---|---|---|---|---|---|
-| MEArec simulations, moving probe | Kilosort4 | 384 | 172 | 260 | 279 | **326** |
-| MEArec simulations, moving probe | Lupin | 384 | 273 | 304 | 307 | **335** |
-| MEArec simulations, still probe | Kilosort4 | 192 | 156 | 159 | 169 | **172** |
-| MEArec simulations, still probe | Lupin | 192 | 169 | 169 | 166 | **178** |
-| Simulations of the Kilosort4 paper | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,732** |
+| MEArec simulations, moving probe | Kilosort4 | 384 | 172 | 260 | 279 | **323** |
+| MEArec simulations, moving probe | Lupin | 384 | 273 | 304 | 307 | **337** |
+| MEArec simulations, still probe | Kilosort4 | 192 | 156 | 159 | 169 | **173** |
+| MEArec simulations, still probe | Lupin | 192 | 169 | 169 | 166 | **182** |
+| Simulations of the Kilosort4 paper | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,734** |
 | Real recordings with added neurons | Kilosort4 | 154 | 111 | 111 | 105 | **134** |
 
-On the still probe, the difference between the last two columns is small enough to be chance. In the other rows it is not (sign test, p < 0.0001).
+The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), and more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
 
-These numbers were measured with an earlier and slower version of the same steps. This package finds as many neurons on five practice recordings (522 of 578, against 523).
+Bad units are units with a score below 0.8 for every known neuron. They can be counted where all neurons are known. In parentheses: units that match no neuron at all (agreement below 0.2).
+
+| Recordings | Sorter | Sorter alone | Best merging | Repair |
+|---|---|---|---|---|
+| MEArec simulations, moving probe | Kilosort4 | 689 (316) | 310 (169) | **63** (17) |
+| MEArec simulations, moving probe | Lupin | 273 (108) | 195 (91) | **60** (10) |
+| MEArec simulations, still probe | Kilosort4 | 77 (44) | 69 (42) | **15** (7) |
+| MEArec simulations, still probe | Lupin | 46 (27) | 46 (27) | **18** (11) |
+| Simulations of the Kilosort4 paper | Kilosort4 | 409 (106) | 365 (106) | **51** (16) |
+
+The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 636 after it.
+
+`bench/known_neurons.py` made these results with this package.
 
 ## Installation
 
