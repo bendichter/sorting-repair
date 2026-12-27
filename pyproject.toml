@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sorting-repair"
+version = "0.1.0.dev0"
+description = "Repair the units of a finished spike sorter: split, merge, and find their spikes again (written by an AI model)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ben Dichter" }]
+keywords = ["spike sorting", "electrophysiology", "Neuropixels", "SpikeInterface", "probe drift"]
+dependencies = ["numpy", "scipy", "torch", "numba", "joblib", "scikit-learn", "spikeinterface>=0.106"]
+
+[project.optional-dependencies]
+test = ["pytest", "pandas"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
