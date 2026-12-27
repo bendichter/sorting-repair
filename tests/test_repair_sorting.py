@@ -10,6 +10,7 @@ import spikeinterface.preprocessing as pre
 from conftest import FS, UNITS, with_probe
 
 from sorting_repair import repair_sorting
+from sorting_repair.api import SegmentReader
 
 
 def found(true, tested):
@@ -76,6 +77,29 @@ def test_binary_file_gives_the_same(data, repaired, tmp_path):
     x.tofile(tmp_path / "x.bin")
     rec = with_probe(sc.BinaryRecordingExtractor(tmp_path / "x.bin", FS, "int16", len(geom)), geom)
     assert same(repair_sorting(spoiled, rec, device="cpu"), repaired[0])
+
+
+def test_reader(tmp_path):
+    """The same values from files, from some channels of files, and from other recordings, also across segments."""
+    x = np.random.default_rng(0).integers(-999, 999, (500, 6)).astype("int16")
+    parts = [x[:200], x[200:]]
+    for k, p in enumerate(parts):
+        p.tofile(tmp_path / f"{k}.bin")
+    rec = sc.BinaryRecordingExtractor([tmp_path / "0.bin", tmp_path / "1.bin"], FS, "int16", 6)
+    ids = rec.channel_ids
+    some = rec.select_channels(ids[[4, 1, 2]])
+    cases = (
+        (rec, range(6), True),
+        (some, [4, 1, 2], True),
+        (some.select_channels(some.channel_ids[[2, 0]]), [2, 4], True),
+        (sc.NumpyRecording(parts, FS), range(6), False),
+        (pre.scale(rec, 1.0, 0.0), range(6), False),
+    )
+    for r, columns, direct in cases:
+        q = SegmentReader(r)
+        assert q.shape == (500, len(columns)) and (q.files is not None) == direct
+        for a, b in ((0, 500), (150, 260), (0, 200), (200, 201), (499, 500)):
+            assert np.array_equal(q[a:b, : len(columns)], x[a:b][:, list(columns)])
 
 
 def test_segments_of_a_filtered_recording(data, recording):

@@ -20,13 +20,27 @@ class SegmentReader:
         self.lengths = [recording.get_num_samples(s) for s in range(recording.get_num_segments())]
         self.starts = np.r_[0, np.cumsum(self.lengths)]
         self.shape = int(self.starts[-1]), recording.get_num_channels()
-        self.files = None
-        if recording.binary_compatible_with(time_axis=0):  # plain binary files are read directly, which is faster
-            b = recording.get_binary_description()
-            files = [np.memmap(p, b["dtype"], "r", offset=b["file_offset"]) for p in b["file_paths"]]
-            files = [x[: len(x) // b["num_channels"] * b["num_channels"]].reshape(-1, b["num_channels"]) for x in files]
-            if b["num_channels"] == self.shape[1] and [len(x) for x in files] == self.lengths:
-                self.files = files
+        self.files, self.columns = self._open(recording) or (None, None)
+
+    def _open(self, recording):
+        """Files that can be read directly, which is faster, and the columns of the channels: for plain binary recordings, and
+        for some channels of one (Neuropixels files have an extra column)."""
+        columns = np.arange(recording.get_num_channels())
+        while type(recording).__name__ == "ChannelSliceRecording":
+            parent = recording.get_parent()
+            columns = parent.ids_to_indices(recording._kwargs["channel_ids"])[columns]
+            recording = parent
+        if not recording.binary_compatible_with(time_axis=0):
+            return None
+        b = recording.get_binary_description()
+        nc = b["num_channels"]
+        files = [np.memmap(p, b["dtype"], "r", offset=b["file_offset"]) for p in b["file_paths"]]
+        files = [x[: len(x) // nc * nc].reshape(-1, nc) for x in files]
+        if nc != recording.get_num_channels() or [len(x) for x in files] != self.lengths:
+            return None
+        if np.array_equal(columns, np.arange(columns[0], columns[0] + len(columns))):
+            columns = slice(int(columns[0]), int(columns[0]) + len(columns))
+        return files, columns
 
     def __getitem__(self, at):
         a, b = int(at[0].start), int(at[0].stop)
@@ -35,11 +49,14 @@ class SegmentReader:
             x, y = max(a - start, 0), min(b - start, self.lengths[s])
             if x < y:
                 x, y = int(x), int(y)
-                part = (
-                    rows(self.files[s], x, y)
-                    if self.files
-                    else self.recording.get_traces(segment_index=s, start_frame=x, end_frame=y)
-                )
+                if self.files is None:
+                    part = self.recording.get_traces(segment_index=s, start_frame=x, end_frame=y)
+                else:
+                    part = rows(self.files[s], x, y)
+                    if isinstance(self.columns, slice):
+                        part = part[:, self.columns]
+                    else:  # ten times faster than the same in NumPy
+                        part = torch.from_numpy(part)[:, torch.from_numpy(self.columns)].numpy()
                 out.append(part)
         x = out[0] if len(out) == 1 else np.concatenate(out)
         x = x[:, at[1]]
