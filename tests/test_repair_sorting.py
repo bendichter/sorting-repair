@@ -41,6 +41,19 @@ def test_errors_are_repaired(data, repaired):
     assert len(new.to_spike_vector()) > 1.05 * len(spoiled.to_spike_vector())  # missing spikes were found
 
 
+def test_spike_times_stay_at_the_same_point_of_the_waveform(data, repaired):
+    """The probe moves by 20 um in this recording."""
+    true, new = data[2].to_spike_vector(), repaired[0].to_spike_vector()
+    for u in range(UNITS):
+        t = true["sample_index"][true["unit_index"] == u]
+        near = np.clip(np.searchsorted(t, new["sample_index"])[:, None] - [1, 0], 0, len(t) - 1)
+        lag = new["sample_index"][:, None] - t[near]
+        lag = lag[np.arange(len(lag)), np.abs(lag).argmin(1)]
+        k = np.bincount(new["unit_index"][np.abs(lag) < 15]).argmax()  # the unit of this neuron
+        lag = lag[(new["unit_index"] == k) & (np.abs(lag) < 15)]
+        assert len(lag) > 0.9 * len(t) and np.mean(np.abs(lag - np.median(lag)) <= 2) > 0.98
+
+
 def test_details(data, repaired):
     spoiled, (new, d) = data[3], repaired
     t = d["original_units"]

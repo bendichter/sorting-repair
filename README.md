@@ -92,6 +92,14 @@ Number of known neurons found (score of at least 0.8). "Best merging" is the bes
 
 The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), except for DARTsort on the still probe, where both find 181. It finds clearly more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
 
+The true times of the MEArec simulations jump by up to about 0.4 ms when the probe moves, which can lower the scores of all methods there (see [Spike times](ALGORITHM.md#spike-times)). With 0.4 ms allowed instead of 0.2 ms, the numbers for the moving probe are:
+
+| Sorter | Sorter alone | Best merging | Merging and matching | Repair |
+|---|---|---|---|---|
+| Kilosort4 | 173 | 264 | 287 | **336** |
+| Lupin | 284 | 315 | 319 | **351** |
+| DARTsort | 203 | 311 | 291 | **354** |
+
 DARTsort 0.5.35 ran on a Mac with small changes that its authors have not checked, and they describe this version as not ready for production. Its results here say little about how well it can work.
 
 Bad units are units with a score below 0.8 for every known neuron. They can be counted where all neurons are known. In parentheses: units that match no neuron at all (agreement below 0.2).

@@ -36,7 +36,7 @@ The animation shows a real run of the package on a result of Kilosort4. Every do
 - **Neuron E** misses almost half of its spikes. The match finds them, because the templates follow the probe.
 - **Neuron F** is a failure. Its spikes are close to the noise. The final cleaning leaves its unit out, and the safety check puts the original unit of Kilosort4 back.
 
-The number of units falls from 136 to 65. The number of neurons found reaches 62 in the second round, and falls to 60 in the final steps. The two neurons concerned keep more than 99.9% of their spikes in one unit, but the times of some of these spikes are shifted by about 0.3 ms. The score allows 0.2 ms. See [Limits of the method](#limits-of-the-method).
+The number of units falls from 136 to 65. The number of neurons found reaches 62 in the second round, and falls to 60 in the final steps. The two neurons concerned keep more than 99.9% of their spikes in one unit. They fail because the true times of the simulation move by about 0.3 ms when the probe moves, and the score allows 0.2 ms. See [Spike times](#spike-times).
 
 The recording is a MEArec simulation with sudden steps of the probe, 64 neurons, 64 channels and 10 µV of noise. The six neurons were chosen because together they show each type of error and one failure. For each, 420 spikes are drawn. `bench/demo.py` made this picture and the one about [splitting and merging](#split).
 
@@ -122,7 +122,7 @@ The last round is only a match over the whole recording. The result is then clea
 - **Echoes** are left out. Most of their spikes follow those of a larger neighbor at a fixed delay, so they are parts of its waveform. They stay in the model until here, because they are needed to subtract the large spikes completely.
 - **Spikes close to the threshold** are left out of a unit where noise is likely to outnumber true spikes. The upper half of the sizes shows how many small spikes to expect.
 - **Weak units** with a median size below 5.4 times the noise are left out.
-- **Spike times** are shifted so that the largest deflection of the template defines the time of a spike.
+- **Spike times** are shifted so that the largest deflection of the template defines the time of a spike. Each unit has one shift. See [Spike times](#spike-times).
 - **Remaining parts** are joined when two units have nearly the same waveform at the same place, and never fire within 1.5 ms of each other although chance predicts it.
 - **Bursts** are joined. In a burst, later spikes can be so much smaller and wider that they form a unit of their own. The two units are joined when many spikes of one follow the other after 2 to 15 ms, few come in the opposite order, and the two almost never fire within 1 ms.
 
@@ -135,6 +135,23 @@ The cleaning can leave out a true neuron. The spike times of the original units 
 - Its spikes avoid each other: intervals of 0.5 to 2 ms are at least five times rarer than by chance (p < 0.001).
 
 Spikes that one unit has twice within 0.5 ms are removed. With `extra_outputs=True`, a table says what became of every original unit.
+
+## Spike times
+
+The spikes of a unit are timed with one template that follows the probe, and one shift for the whole unit. The times therefore stay at the same point of the waveform when the probe moves.
+
+The true times of the MEArec simulations do not. MEArec places the deepest trough of every probe position at the time of the spike. When the probe moves, this trough can be on another channel with another delay, and the true time then jumps by up to about 0.4 ms relative to the waveform. The spikes of a real neuron do not jump in this way.
+
+This lowers the scores on moving MEArec recordings, because the score allows 0.2 ms. With the three sorters, 36 results of the repair there are too low only because of the times: they reach 0.8 when 0.4 ms are allowed.
+
+| Cause | Results |
+|---|---|
+| The true times move relative to the waveform (by 2 to 13 samples), and those of the repair by 4 at most | 29 |
+| One constant difference for the whole neuron, because another deflection defines the time | 4 |
+| The times of the repair move by 3 to 7 samples (0.1 to 0.23 ms) | 2 |
+| The original unit was put back, with the times of the sorter | 1 |
+
+A version that uses the deepest trough at every position was tried, and was not kept. It agrees better with MEArec in some neurons, but its times jump relative to the waveform.
 
 ## Contribution of the steps
 
@@ -162,7 +179,7 @@ Splitting alone does not help, because it also divides neurons that were whole. 
 
 - **Missed neurons.** A neuron without a unit in the original result stays missing.
 - **Range of the motion.** Templates cover ±40 µm. The package warns when the probe moves further.
-- **Spike times.** The time of a spike is defined with one shift for each unit. If the shape of a neuron changes with the position of the probe, some of its spikes can be shifted by about 0.3 ms.
+- **Spike times.** The time of a unit can differ by a constant of up to 0.3 ms from that of another program, which may use another deflection of the waveform. In rare cases, two parts of a neuron are joined with a wrong delay, and its times then change with the position of the probe.
 - **Few channels.** The tests need waveforms on many channels. On tetrodes, the repair is weak.
 - **Changes over time.** Waveforms can change with the position of the probe, but a slow change for another reason is not modeled.
 - **Thresholds.** They were chosen together, on some of the recordings in the [results](README.md#results).
