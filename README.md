@@ -2,10 +2,12 @@
   <img src="docs/logo.svg" alt="sorting-repair" width="420">
 </h1>
 
-[![Tests](https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml)
-[![Coverage](https://codecov.io/gh/bendichter/sorting-repair/graph/badge.svg)](https://codecov.io/gh/bendichter/sorting-repair)
-[![Python versions](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fbendichter%2Fsorting-repair%2Fmain%2Fpyproject.toml)](https://github.com/bendichter/sorting-repair/blob/main/pyproject.toml)
-[![License](https://img.shields.io/github/license/bendichter/sorting-repair)](https://github.com/bendichter/sorting-repair/blob/main/LICENSE)
+<p align="center">
+  <a href="https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml"><img src="https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests"></a>
+  <a href="https://codecov.io/gh/bendichter/sorting-repair"><img src="https://codecov.io/gh/bendichter/sorting-repair/graph/badge.svg" alt="Coverage"></a>
+  <a href="https://github.com/bendichter/sorting-repair/blob/main/pyproject.toml"><img src="https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fbendichter%2Fsorting-repair%2Fmain%2Fpyproject.toml" alt="Python versions"></a>
+  <a href="https://github.com/bendichter/sorting-repair/blob/main/LICENSE"><img src="https://img.shields.io/github/license/bendichter/sorting-repair" alt="License"></a>
+</p>
 
 Repairs the units of a finished spike sorter. It divides units that contain several neurons, joins the parts of divided neurons, and then finds the spikes of the corrected units again in the recording. It follows the motion of the probe, which causes many of these errors.
 
