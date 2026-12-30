@@ -56,6 +56,10 @@ The recording is a MEArec simulation with sudden steps of the probe, 64 neurons,
 
 **First estimate of the motion.** Spikes are detected with general shapes. They are used only here, and do not become units. For every 2 seconds, the package makes a map of their depths and sizes. It compares the maps of all pairs of times in overlapping parts of the probe, and finds the motion that agrees best with all these comparisons. The motion can differ along the probe.
 
+**Large movements.** These comparisons cover shifts of up to 50 µm. After a sudden jump that is larger, they give a wrong motion without a sign that it is wrong. The package therefore also measures the movement of long parts of the probe, about 1 mm each, with shifts of up to 200 µm. Long parts hold more spikes, so a wide search is reliable there. If a part moves by more than 40 µm, the package makes a second estimate, which starts from this movement and adds the finer comparisons. It uses the second estimate if spikes then line up clearly better over the recording. In recordings with less movement, nothing changes.
+
+You can also give a motion that another method measured, with the argument `motion`. It is treated in the same way: what it leaves over is measured, and it is used only if spikes line up clearly better with it. This is usually not needed.
+
 **First templates.** Waveforms are described by 8 basic shapes on each of the 32 channels around the unit. The first template of a unit comes from up to 300 of its spikes. It is then improved three times. Each time, the size and waveform of every spike are measured with the other spikes subtracted.
 
 ## Templates that move
@@ -64,7 +68,7 @@ The recording is a MEArec simulation with sudden steps of the probe, 64 neurons,
 
 *A model of a spike, with 20 µm between the channels.*
 
-The usual motion correction moves the data back by interpolation between channels. This changes the shape and size of spikes, most of all when the channels are far apart. Here, the data stay as they are, and each unit has 81 templates: one for each displacement of the probe from −40 to +40 µm, in steps of 1 µm.
+The usual motion correction moves the data back by interpolation between channels. This changes the shape and size of spikes, most of all when the channels are far apart. Here, the data stay as they are, and each unit has 81 templates: one for each displacement of the probe from −40 to +40 µm, in steps of 1 µm. If the probe moves farther, the range grows to as much as ±100 µm.
 
 These templates come from a Gaussian process. The waveforms of the spikes are averaged at each displacement, and the process fills the gaps. It assumes that 97% of the variance is a pattern that moves along the probe without a change, and that 3% changes with the displacement. A template can therefore be used at positions where the unit fired few spikes. Its size is limited to 4 times the usual size of the unit, so that a wrong extrapolation cannot do harm.
 
@@ -178,7 +182,7 @@ Splitting alone does not help, because it also divides neurons that were whole. 
 ## Limits of the method
 
 - **Missed neurons.** A neuron without a unit in the original result stays missing.
-- **Range of the motion.** Templates cover ±40 µm. The package warns when the probe moves further. Two moments of the recording are compared for shifts of up to 50 µm, so sudden jumps of more than about 55 µm are not measured correctly.
+- **Range of the motion.** Templates cover up to ±100 µm around the usual position of the probe. The package warns when the probe moves farther. Two moments of the recording are compared for shifts of up to 200 µm, so larger jumps are not measured correctly.
 - **Spike times.** The time of a unit can differ by a constant of up to 0.3 ms from that of another program, which may use another deflection of the waveform. In rare cases, two parts of a neuron are joined with a wrong delay, and its times then change with the position of the probe.
 - **Few channels.** The tests need waveforms on many channels. On tetrodes, the repair is weak.
 - **Changes over time.** Waveforms can change with the position of the probe, but a slow change for another reason is not modeled.
