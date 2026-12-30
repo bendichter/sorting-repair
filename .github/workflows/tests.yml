@@ -1,0 +1,86 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install
+        run: |
+          uv venv --python ${{ matrix.python }}
+          if [ "$RUNNER_OS" = Linux ]; then uv pip install torch --index-url https://download.pytorch.org/whl/cpu; fi
+          uv pip install -e ".[test]"
+      - name: Test
+        run: uv run --no-sync pytest -v --durations=5 --cov --cov-report=term --cov-report=xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.python == '3.11'
+        with:
+          name: coverage-${{ matrix.os }}
+          path: coverage.xml
+
+  coverage:
+    name: Upload the coverage
+    needs: test
+    # Pull requests from forks cannot get the identity token.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # Codecov accepts the identity of this workflow, so no token is stored. No code of the project runs in this job.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-* # Linux and macOS, because only a Mac can run the Metal code. Codecov combines them.
+      - uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
+        with:
+          use_oidc: true
+          files: coverage-ubuntu-latest/coverage.xml,coverage-macos-latest/coverage.xml
+          disable_search: true
+          fail_ci_if_error: true
+
+  package:
+    name: Build and install the package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build
+        run: |
+          uv build
+          uvx twine check --strict dist/*
+      - name: Install the wheel in a clean environment
+        run: |
+          uv venv --python 3.12 /tmp/clean
+          uv pip install --python /tmp/clean torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install --python /tmp/clean dist/*.whl
+          cd /tmp && clean/bin/python -c "import sorting_repair; print(sorting_repair.__version__, sorting_repair.repair_sorting)"

@@ -15,13 +15,20 @@ keywords = ["spike sorting", "electrophysiology", "Neuropixels", "SpikeInterface
 dependencies = ["numpy", "scipy", "torch", "numba", "scikit-learn", "spikeinterface>=0.106.2"]
 
 [project.optional-dependencies]
-test = ["pytest", "pandas"]
+test = ["pytest", "pytest-cov", "pandas"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+source = ["sorting_repair"]
+relative_files = true
+
+[tool.coverage.report]
+exclude_also = ["@njit"]  # numba compiles these functions, so coverage cannot see them run. They are left out of the percentage
 
 [tool.ruff]
 line-length = 120
