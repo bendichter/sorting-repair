@@ -80,7 +80,7 @@ With `keep_spikes=True`, units are only divided and joined. The result has exact
 
 ## Results
 
-<img src="docs/results-52c8da5.png" alt="Six panels, one for each group of recordings and sorter. In each, the curve of the scores after the repair stays high for more neurons than the original result and the best automatic merging. Bars below the curves show fewer bad units after the repair. The tables below give the numbers.">
+<img src="docs/results-52c8da5-corrected.png" alt="Six panels, one for each group of recordings and sorter. In each, the curve of the scores after the repair stays high for more neurons than the original result and the best automatic merging. Bars below the curves show fewer bad units after the repair. The tables below give the numbers.">
 
 Each curve shows the scores of all known neurons, sorted from best to worst. The score is 1 minus the share of missed spikes and the share of wrong spikes. A neuron counts as found when its score is at least 0.8. The gray curve is wider, so that it can be seen where the orange one lies on it. There, merging changed nothing or almost nothing.
 
@@ -96,8 +96,12 @@ Number of known neurons found (score of at least 0.8). "Best merging" is the bes
 | MEArec simulations, still probe | Kilosort4 | 192 | 156 | 159 | 169 | **173** |
 | MEArec simulations, still probe | Lupin | 192 | 169 | 169 | 166 | **182** |
 | MEArec simulations, still probe | DARTsort | 192 | 180 | **181** | 157 | **181** |
-| Simulations of the Kilosort4 paper | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,734** |
+| Simulations from tidesort's simulator | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,734** |
 | Real recordings with added neurons | Kilosort4 | 154 | 111 | 111 | 105 | **134** |
+
+The 1,800 simulated neurons come from twelve recordings made with [the simulator of tidesort](https://github.com/bendichter/tidesort/blob/main/bench/simulate.py). It follows the recipe of the Kilosort4 paper, and it was also used to tune tidesort, where the steps of this package come from. This row is therefore not independent evidence.
+
+**Correction (2026-12-30).** Until this date, this page called these recordings the simulations of the Kilosort4 paper. They are not the published recordings. The numbers were correct.
 
 The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), except for DARTsort on the still probe, where both find 181. It finds clearly more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
 
@@ -121,9 +125,9 @@ Bad units are units with a score below 0.8 for every known neuron. They can be c
 | MEArec simulations, still probe | Kilosort4 | 77 (44) | 69 (42) | **17** (9) |
 | MEArec simulations, still probe | Lupin | 46 (27) | 46 (27) | **18** (11) |
 | MEArec simulations, still probe | DARTsort | 145 (136) | 137 (130) | **28** (21) |
-| Simulations of the Kilosort4 paper | Kilosort4 | 409 (106) | 365 (106) | **51** (16) |
+| Simulations from tidesort's simulator | Kilosort4 | 409 (106) | 365 (106) | **51** (16) |
 
-The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 635 after it.
+The simulations from tidesort's simulator also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 635 after it.
 
 These are the results of version `52c8da5`, on a Mac Studio. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
 
