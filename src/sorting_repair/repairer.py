@@ -395,7 +395,7 @@ class Repairer:
             for b in big[1:]:  # a part that shares refractoriness with the rest is the same neuron
                 if n[b] < self.min_spikes:
                     continue
-                q, x = Cl.refractory(r["st"][j[lab == b]], r["st"][j[lab == main]])
+                q, x = Cl.refractory(r["st"][j[lab == b]], r["st"][j[lab == main]], self.rec.fs)
                 if x > 8 and q < 0.15:
                     continue
                 out.append(j[lab == b])
@@ -484,7 +484,7 @@ class Repairer:
                 gi = np.clip(np.round(r["d"][s] - g[0]), 0, len(g) - 1).astype(int)
                 pr.append(_along(r["F"][s].astype("f4"), gi, c, np.ascontiguousarray(v), mid, norm))
             v = Cl.valley(np.concatenate(pr))[0]
-            rf, x = Cl.refractory(r["st"][sk], np.sort(r["st"][sj] - q))
+            rf, x = Cl.refractory(r["st"][sk], np.sort(r["st"][sj] - q), self.rec.fs)
             return D, k, j, q, v, rf, x, co, nm, close, self._time_overlap(r["st"][sk], r["st"][sj])
 
         with ThreadPoolExecutor(WORKERS) as ex:
@@ -695,12 +695,14 @@ class Repairer:
         r["st"] = np.clip(r["st"] + sh[r["cl"]], 0, self.rec.n - 1)
         return sh
 
-    def rejoin(self, r, near=30, lo=60, hi=450, frac=0.25, cos=0.8, max_shift=5):
+    def rejoin(self, r, near=1.0, lo=2.0, hi=15.0, frac=0.25, cos=0.8, max_shift=5):
         """Join the parts of neurons whose waveform varies. Returns the number of joins.
         1. Parts with nearly the same waveform at the same place that never fire together, although chance predicts it. They share a refractory period.
         2. Different spikes of the same bursts. In a burst, the later spikes can be so much smaller and wider that they form a unit of their own.
         Signs of the second case: many spikes of one unit (a quarter) come 2-15 ms after a spike of the other, or half of the other's spikes are followed by one, few are in the opposite order, and the two almost never fire within 1 ms.
-        A neuron that drives a neighbor looks similar, but the driven neuron also fires on its own, and then the two do fire together at the rate expected by chance."""
+        A neuron that drives a neighbor looks similar, but the driven neuron also fires on its own, and then the two do fire together at the rate expected by chance.
+        near, lo, hi: in ms."""
+        near, lo, hi, f0, f1 = (round(t * self.rec.fs / 1000) for t in (near, lo, hi, 20, 100))  # in samples
         T = self.TT[:, len(GRID) // 2]
         W = self.W
         nt = W.shape[1]
@@ -736,14 +738,14 @@ class Repairer:
             """j follows k: the share of j's spikes with a spike of k shortly before, minus the share with one shortly after. Or half of the same difference for k's spikes and what follows them, when k is small."""
             a, b = st[k], st[j]
             if L[k, j] == 3:
-                q, x = Cl.refractory(a, b)
+                q, x = Cl.refractory(a, b, self.rec.fs)
                 if q < 0.1 and poisson.cdf(round(q * x), x) < 0.001:
                     return 1.0
             pre, post = count(a, b, -hi, -lo), count(a, b, lo, hi)
             exp = (pre.sum() + post.sum()) * (2 * near + 1) / (2 * (hi - lo + 1))
             c = count(a, b, -near, near).sum()
             far = (
-                (count(a, b, -3000, -600).sum() + count(a, b, 600, 3000).sum()) * (2 * near + 1) / 4802
+                (count(a, b, -f1, -f0).sum() + count(a, b, f0, f1).sum()) * (2 * near + 1) / (2 * (f1 - f0 + 1))
             )  # far: expected by chance, from 20-100 ms
             lead = (count(b, a, lo, hi) > 0).mean() - (count(b, a, -hi, -lo) > 0).mean()
             return (

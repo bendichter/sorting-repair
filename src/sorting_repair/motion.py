@@ -63,8 +63,10 @@ def estimate(
             v, k = cc.max(-1)
             k0 = k.clamp(1, 2 * M - 1)
             g = lambda o: torch.gather(cc, 2, (k0 + o)[..., None])[..., 0]
+            # A parabola fits only around a maximum inside the search range. A maximum at its end stays there.
             off = 0.5 * (g(-1) - g(1)) / (g(-1) - 2 * g(0) + g(1)).clamp(max=-1e-6)
-            D[w, a : a + 32] = ((k0 + off - M) * dy).cpu().numpy()
+            off = off.clamp(-0.5, 0.5) * (k == k0)
+            D[w, a : a + 32] = ((k + off - M) * dy).cpu().numpy()
             Cw[w, a : a + 32] = v.cpu().numpy()  # raster(t2) shifted by D relative to t1
     # Windows are solved in turn. Each is weighted by how well its own pairwise shifts agree, and pulled toward its neighbors,
     # so windows with few spikes (probe tip, outside the brain) follow the rest of the probe and cannot wander off alone.

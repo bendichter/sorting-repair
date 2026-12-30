@@ -29,15 +29,15 @@ class Pursuit:
         self.hold = torch.arange(-refr, refr + 1, device=dev)
         self.block = torch.arange(BL, device=dev)
 
-    def gram(self, TT):
-        """Overlaps (U, pairs, lags) of templates TT (U, K, L, P)."""
+    def gram(self, TT, spikes=None):
+        """Overlaps (U, pairs, lags) of templates TT (U, K, L, P) with each other, or with those of the spikes if given."""
         G = torch.empty((len(TT), len(self.idx), self.D), device=self.dev)
-        for u, X in enumerate(TT):
+        for u, (X, Z) in enumerate(zip(TT, TT if spikes is None else spikes)):
             D = torch.zeros((self.K, self.C, self.P), device=self.dev)
             D[torch.arange(self.K, device=self.dev)[:, None], self.ch] = X
             for a in range(0, len(self.idx), 40000):
                 j, k = self.idx[a : a + 40000], self.src[a : a + 40000]
-                H = D[j[:, None], self.ch[k]].transpose(1, 2) @ X[k]  # only the channels of unit k
+                H = D[j[:, None], self.ch[k]].transpose(1, 2) @ Z[k]  # only the channels of unit k
                 G[u, a : a + 40000] = H.reshape(len(j), -1) @ self.WW
         return G
 
@@ -48,8 +48,8 @@ class Pursuit:
         Q = Fn.max_pool1d(Q.view(self.C, 1, nb), 2 * self.reach + 1, 1, self.reach)[:, 0]
         return torch.nonzero(((Q[c, b[:, None]] <= g[:, None]) | ~u).all(1))[:, 0]
 
-    def run(self, B, G, TA, bs, H, t0, nb):
-        """B (K, T): correlations, changed in place. H (K, nb): thresholds. G: overlaps from gram(). TA (U, K, L, P), bs: template state of each block. Returns the number of spikes, unit and time (n, 2), amplitude and gain (n, 2), all on the GPU, and the number of steps."""
+    def run(self, B, G, TA, bs, H, t0, nb, table=None):
+        """B (K, T): correlations, changed in place. H (K, nb): thresholds. G: overlaps from gram(). TA (U, K, L, P), bs: template state of each block. table (U, U): number in G for a spike in one state and a unit in the other. Returns the number of spikes, unit and time (n, 2), amplitude and gain (n, 2), all on the GPU, and the number of steps."""
         K, T, lam, dev = self.K, B.shape[1], self.lam, self.dev
         bs = bs.long()
         N = (TA**2).sum((2, 3))[bs].T + lam  # (K, nb)
@@ -87,7 +87,12 @@ class Pursuit:
             j, tw = self.idx[q], t[who]
             at = tw[:, None] + self.lags
             inside = (at >= 0) & (at < T)
-            v = G[bs[b][who], q] * (-x[who][:, None] * inside)
+            if table is None or len(table) == 1:
+                v = G[bs[b][who], q]
+            else:  # each sample has the templates of its own state
+                there = bs[torch.div(at - t0, BL, rounding_mode="floor").clamp(0, nb - 1)]
+                v = G[table[bs[b][who][:, None], there].long(), q[:, None], self.lags + self.nt - 1]
+            v = v * (-x[who][:, None] * inside)
             flat.index_add_(0, (j[:, None] * T + at.clamp(0, T - 1)).view(-1), v.view(-1))
             # no second spike of the same unit within its refractory period
             flat[(k[:, None] * T + (t[:, None] + self.hold).clamp(0, T - 1)).view(-1)] = -torch.inf

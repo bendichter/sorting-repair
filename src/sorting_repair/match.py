@@ -32,19 +32,61 @@ def _axpy(x, g, a):
 
 
 @njit(cache=True, nogil=True)
-def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npass=1, rad=6):
-    """Greedy pursuit on correlations B (K,T), with thresholds thr (K, blocks) on the gain. Returns times, units, amplitudes, gains (descending gain order)."""
+def _cross(TT, u, j, v, k, chans, inv, WW):
+    """Correlation of template j in displacement state u with template k in state v, at every lag."""
+    S, K, L, P = TT.shape
+    H = np.zeros((P, P), np.float32)
+    g = np.zeros(WW.shape[2], np.float32)
+    for l in range(L):
+        m = inv[k, chans[j, l]]
+        if m >= 0:
+            for p in range(P):
+                for q in range(P):
+                    H[p, q] += TT[u, j, l, p] * TT[v, k, m, q]
+    for p in range(P):
+        for q in range(P):
+            _axpy(g, WW[p, q], -H[p, q])
+    return g
+
+
+@njit(cache=True, nogil=True)
+def _remove(B, t, k, a, ptr, idx, GG, bs, t0, nt, TT, chans, inv, WW):
+    """Subtract a spike of unit k at time t from the correlations of all units it overlaps with. Near a change of the
+    displacement state, each side has correlations with the templates of its own state."""
+    T = B.shape[1]
+    nb = len(bs)
+    lo = max(0, t - nt + 1)
+    hi = min(T, t + nt)
+    us = bs[(t - t0) // BL]
+    b0 = max(0, (lo - t0) // BL)
+    b1 = min(nb - 1, (hi - 1 - t0) // BL)
+    for q in range(ptr[k], ptr[k + 1]):
+        j = np.int64(idx[q])
+        b = b0
+        x = lo
+        while x < hi:  # stretches of one state
+            u = bs[b]
+            e = b
+            while e < b1 and bs[e + 1] == u:
+                e += 1
+            y = hi if e == b1 else t0 + (e + 1) * BL
+            g = GG[us, q] if u == us else _cross(TT, u, j, us, k, chans, inv, WW)
+            _axpy(B[j, x:y], g[x - t + nt - 1 : y - t + nt - 1], a)
+            x = y
+            b = e + 1
+
+
+@njit(cache=True, nogil=True)
+def _pursue(B, NN, lam, thr, ptr, idx, GG, bs, TT, chans, inv, WW, nt, t0, t1, refr, maxsp, npass=1, rad=6):
+    """Greedy pursuit on correlations B (K,T), with thresholds thr (K, blocks) on the gain and displacement states bs (blocks). Returns times, units, amplitudes, gains (descending gain order)."""
     K, T = B.shape
     nb = (t1 - t0) // BL
-    den = 1.0 / (NN + lam)  # (states, K); seg[t // sl] is the displacement state at sample t
+    den = 1.0 / (NN + lam)  # (states, K)
     M = np.zeros((K, nb), np.float32)
     A = np.zeros((K, nb), np.int32)
     lock = np.zeros((K, nb * BL), np.int16)
     heap = [(np.float32(0), 0, 0)]
     root = np.zeros((K, nb), np.float32)
-    bs = np.zeros(nb, np.int64)
-    for b in range(nb):
-        bs[b] = seg[(t0 + b * BL + BL // 2) // sl]
     for k in range(K):
         for b in range(nb):
             root[k, b] = np.sqrt((thr[k, b] + lam) * (NN[bs[b], k] + lam)) - lam
@@ -73,9 +115,8 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
         if -v != M[k, b]:
             continue
         t = A[k, b]
-        us = bs[b]
-        a = (B[k, t] + lam) * den[us, k]
-        G = GG[us]
+        a = (B[k, t] + lam) * den[bs[b], k]
+        _remove(B, t, k, a, ptr, idx, GG, bs, t0, nt, TT, chans, inv, WW)
         st[n] = t
         cl[n] = k
         am[n] = a
@@ -89,7 +130,6 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
         b1 = min(nb - 1, (hi - 1 - t0) // BL)
         for q in range(ptr[k], ptr[k + 1]):
             j = np.int64(idx[q])
-            _axpy(B[j, lo:hi], G[q, lo - t + nt - 1 : hi - t + nt - 1], a)
             for bb in range(b0, b1 + 1):
                 m = root[j, bb]
                 ai = -1
@@ -115,7 +155,6 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
         o = order[z % n]
         t = st[o]
         k = np.int64(cl[o])
-        us = bs[(t - t0) // BL]
         hit = False
         for y in range(1, 400):  # any other spike on a neighbouring unit within one waveform?
             for q2 in ((z % n) - y, (z % n) + y):
@@ -135,15 +174,9 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
                 break
         if not hit:
             continue
-        lo = max(0, t - nt + 1)
-        hi = min(T, t + nt)
-        G = GG[us]
-        a = am[o]
         for u in range(max(0, t - t0 - refr), min(nb * BL, t - t0 + refr + 1)):
             lock[k, u] -= 1
-        for q in range(ptr[k], ptr[k + 1]):
-            j = np.int64(idx[q])
-            _axpy(B[j, lo:hi], G[q, lo - t + nt - 1 : hi - t + nt - 1], -a)
+        _remove(B, t, k, -am[o], ptr, idx, GG, bs, t0, nt, TT, chans, inv, WW)
         bv = np.float32(-1e9)
         bk = k
         bt = t
@@ -160,19 +193,14 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
             bk = k
             bt = t
         us = bs[(bt - t0) // BL]
-        G = GG[us]
         a = (B[bk, bt] + lam) * den[us, bk]
         st[o] = bt
         cl[o] = bk
         am[o] = a
         gn[o] = (B[bk, bt] + lam) ** 2 * den[us, bk] - lam
-        lo = max(0, bt - nt + 1)
-        hi = min(T, bt + nt)
         for u in range(max(0, bt - t0 - refr), min(nb * BL, bt - t0 + refr + 1)):
             lock[bk, u] += 1
-        for q in range(ptr[bk], ptr[bk + 1]):
-            j = np.int64(idx[q])
-            _axpy(B[j, lo:hi], G[q, lo - bt + nt - 1 : hi - bt + nt - 1], a)
+        _remove(B, bt, bk, a, ptr, idx, GG, bs, t0, nt, TT, chans, inv, WW)
     return st[:n], cl[:n], am[:n], gn[:n]
 
 
@@ -496,7 +524,8 @@ class Matcher:
         def gpu(i, B, Y, g, TA, seg, sl):
             """The whole chunk on the GPU. Spikes that do not interact are taken together, and spikes are not placed again afterwards (the polish step of _pursue)."""
             nb = (m1 - m0) // BL
-            bs = torch.tensor(seg[(m0 + np.arange(nb) * BL + BL // 2) // sl].astype("i4"), device=rec.dev)
+            of = seg[(m0 + np.arange(nb) * BL + BL // 2) // sl]
+            bs = torch.tensor(of.astype("i4"), device=rec.dev)
             G = []
             loud = level(i)
             for u, x in enumerate(g):
@@ -506,6 +535,10 @@ class Matcher:
                         self._cache.pop(next(iter(self._cache)))
                     self._cache[k] = self.gpu.gram(TA[u : u + 1])
                 G.append(self._cache[k])
+            table = np.repeat(np.arange(len(g))[:, None], len(g), 1)  # which of G to use for (state of the spike, state of the other unit)
+            for u, v in {(int(of[b + x]), int(of[b + y])) for b in np.flatnonzero(np.diff(of)) for x, y in ((0, 1), (1, 0))}:
+                table[u, v] = len(G)
+                G.append(self.gpu.gram(TA[v : v + 1], TA[u : u + 1]))
             G = G[0] if len(G) == 1 else torch.cat(G)
             _, S, R, _ = self.gpu.run(
                 B,
@@ -515,6 +548,7 @@ class Matcher:
                 torch.tensor(np.ascontiguousarray(self.thr * loud**2).astype("f4"), device=rec.dev),
                 m0,
                 nb,
+                table=torch.tensor(table.astype("i4"), device=rec.dev),
             )
             o = torch.argsort(S[:, 1].long() * K + S[:, 0])
             S, R = S[o], R[o]
@@ -555,8 +589,11 @@ class Matcher:
                     self.ptr,
                     self.idx,
                     G,
-                    seg,
-                    sl,
+                    state(m0 + np.arange((m1 - m0) // BL) * BL),
+                    TA,
+                    self.chans,
+                    self.inv,
+                    self.WW,
                     nt,
                     m0,
                     m1,

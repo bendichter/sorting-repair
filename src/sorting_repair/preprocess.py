@@ -171,9 +171,14 @@ class Recording:
         ev = torch.nn.functional.max_pool1d((ev.T[None] > 0).float(), 61, 1, 30)[0].T
         return ev.numpy() == 0
 
+    def _recorded(self, i, a, size=30000):
+        """Number of samples of the recording in the window of chunk i that starts at sample a."""
+        return min(size, self.n - i * self.STEP + self.PAD - a)
+
     def _usable(self, ids, rng):
-        """Windows (chunk, first sample) of 30000 samples to measure the noise in: the first half of the chunks ids, without silent ones.
-        A window is silent if no channel changes in half of its samples or more (gaps filled with a constant, or the end of the recording).
+        """Windows (chunk, first sample) of 30000 samples to measure the noise in: the first half of the chunks ids, without silent ones
+        and those that reach past the end of the recording, where only padding follows.
+        A window is silent if no channel changes in half of its samples or more (gaps filled with a constant).
         Other windows replace the silent ones."""
         rest = [(i, self.PAD + h) for i in range(self.n_chunks) for h in (0, 30000)]
         first = [(int(i), self.PAD) for i in ids]
@@ -181,9 +186,9 @@ class Recording:
         for i, a in first + [rest[j] for j in rng.permutation(len(rest))]:
             if len(out) == len(first):
                 break
-            if (i, a) in out:
+            if (i, a) in out or self._recorded(i, a) < min(30000, self.n):
                 continue
-            x = self.read(i)[a : a + 30000, : self.nc]
+            x = self.read(i)[a : a + self._recorded(i, a), : self.nc]
             if (x[1:] == x[:-1]).all(1).mean() < 0.5:
                 out.append((i, a))
         if not out:
@@ -193,9 +198,11 @@ class Recording:
     def _fit(self, tw, rng, n_seg=16):
         d = np.linalg.norm(self.geom[:, None] - self.geom[None], axis=-1)
         near = d < 60
-        ids = np.unique(np.linspace(1, max(1, self.n_chunks - 2), n_seg).astype(int)).clip(0, self.n_chunks - 1)
+        ids = np.arange(self.n_chunks)
+        if self.n_chunks > 2:
+            ids = np.unique(np.linspace(1, self.n_chunks - 2, n_seg).astype(int))
         at = self._usable(ids, rng)
-        part = lambda i, a: self.chunk(i).cpu().numpy()[a : a + 30000]
+        part = lambda i, a: self.chunk(i).cpu().numpy()[a : a + self._recorded(i, a)]
         segs = [part(*x) for x in at]
         L = 40
         if tw:
@@ -240,5 +247,5 @@ class Recording:
         for x in segs[::4]:
             s += np.median(np.abs(x @ W), 0) / 0.6745
             k += 1
-        s = np.where(s > 1e-6 * s.max(), s, np.inf)  # channels without a signal stay at zero
+        s = np.where(s > 1e-3 * s.max(), s, np.inf)  # channels without a signal stay at zero
         self.Wh = torch.tensor(W / (s / k), dtype=torch.float32, device=self.dev)

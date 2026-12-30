@@ -27,9 +27,9 @@ def test_refractory_ratio():
     rng = np.random.default_rng(0)
     t = np.cumsum(90 + rng.exponential(1500, 40000)).astype("i8")
     a, b = t[::2], t[1::2]
-    assert Cl.refractory(a, b)[0] < 0.1
+    assert Cl.refractory(a, b, 30000)[0] < 0.1
     c = np.sort(rng.integers(0, t[-1], 20000))
-    q, x = Cl.refractory(a, c)
+    q, x = Cl.refractory(a, c, 30000)
     assert 0.8 < q < 1.2 and x > 50
 
 
@@ -92,8 +92,11 @@ def _pursue_pair(gap):
         np.array([0, 2, 4]),
         np.array([0, 1, 0, 1], "i4"),
         G[None],
-        np.zeros(1, int),
-        T,
+        np.zeros(58, int),
+        np.zeros((1, 2, 1, 1), "f4"),
+        np.zeros((2, 1), int),
+        np.zeros((2, 1), "i4"),
+        np.zeros((1, 1, 2 * nt - 1), "f4"),
         nt,
         64,
         64 + 32 * 58,

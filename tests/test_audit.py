@@ -8,7 +8,10 @@ import spikeinterface.core as sc
 import torch
 from probeinterface import Probe
 
-from sorting_repair import match, metal, pursuit, repair_sorting
+import test_rejoin
+
+from sorting_repair import match, metal, motion, pursuit, repair_sorting
+from sorting_repair.preprocess import Recording
 
 FS = 30_000
 NC = 16
@@ -249,3 +252,98 @@ def test_mostly_silent_recording():
     s = sc.NumpySorting.from_unit_dict({"a": times[::2]}, FS)
     new = repair_sorting(s, recording(x), device="cpu").to_spike_vector()["sample_index"]
     assert len(new) == len(times) and np.ptp(new - times) <= 2
+
+
+# ---- errors found by a review of tidesort, which has the same steps
+
+
+@pytest.mark.parametrize("depths", [(10, 64, 130), (130, 64, 10), (10, 130, 10)])
+def test_shifts_beyond_the_search_range_stay_bounded(depths):
+    rec = SimpleNamespace(n=180000, fs=30000, dev="cpu", geom=np.array([[0, 0], [0, 200]], "f4"))
+    m = motion.estimate(np.arange(180) * 1000, np.repeat(depths, 60), np.full(180, 10.0), rec)
+    assert np.isfinite(m.disp).all() and np.ptp(m.disp) <= 2 * 50
+
+
+@pytest.mark.parametrize("shift", [-55, -20.4, 20.4, 55])
+def test_a_step_of_the_probe_is_measured(shift):
+    """Inside the search range of 50 um to a fraction of a um, and slightly beyond it still closely."""
+    rng = np.random.default_rng(0)
+    T = 30
+    n = rng.poisson(12, (T, 90))
+    b, u = np.repeat(np.indices(n.shape).reshape(2, -1), n.ravel(), 1)
+    depth = rng.uniform(-100, 1100, 90)[u] + shift * (b >= T // 2) + rng.normal(0, 4, len(u))
+    amp = rng.lognormal(2.7, 0.5, 90)[u]
+    k = (depth > -20) & (depth < 1020)
+    rec = SimpleNamespace(n=T * 60000, fs=30000, dev="cpu", geom=np.array([[0, 0], [0, 1000]], "f4"))
+    d = motion.estimate((b * 60000 + rng.integers(0, 60000, len(b)))[k], depth[k], amp[k], rec).disp
+    step = np.median(d[T // 2 :], 0) - np.median(d[: T // 2], 0)
+    assert np.abs(np.median(step) + shift) < (1 if abs(shift) < 50 else 10)
+
+
+@pytest.mark.parametrize("n", [5000, 29999, 59999, 60000, 60001, 76000, 89999, 90000, 120001, 180001])
+def test_noise_level_does_not_depend_on_the_length(n):
+    x = np.random.default_rng(0).normal(0, 20, (n, 8)).astype("i2")
+    rec = Recording(x, np.stack([np.zeros(8), 20 * np.arange(8)], 1), device=torch.device("cpu"))
+    y = rec.chunk(0)[rec.PAD + 500 : rec.PAD + min(n, rec.STEP) - 500].numpy()
+    assert np.allclose(np.median(np.abs(y), 0) / 0.6745, 1, atol=0.1) and not rec.masked
+
+
+def test_a_channel_without_signal_stays_silent():
+    x = (np.random.default_rng(0).normal(0, 20, (90000, 8)) * (np.arange(8) < 7)).astype("i2")
+    rec = Recording(x, np.stack([np.zeros(8), 20 * np.arange(8)], 1), device=torch.device("cpu"), cmr=False)
+    y = rec.chunk(0)[rec.PAD : -rec.PAD].numpy()
+    assert np.isfinite(y).all() and np.abs(y[:, 7]).max() == 0 and np.allclose(y[:, :6].std(0), 1, atol=0.1)
+
+
+@pytest.mark.parametrize("fs", [24000, 30000, 32000])
+@pytest.mark.parametrize("lag, joined", [(0.0015, 0), (0.0025, 1), (0.014, 1), (0.017, 0)])
+def test_joining_depends_on_time_not_samples(fs, lag, joined):
+    s = test_rejoin.sorter()
+    s.rec.fs = fs
+    a = np.arange(1, 201) * (fs // 5)
+    assert s.rejoin(test_rejoin.result(a, a + round(lag * fs))) == joined
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("version", ["serial", "cpu", "mps", "cuda"])
+def test_matching_across_a_state_change_equals_direct_subtraction(version, seed):
+    """After the search, the correlations must be those of the signal minus the spikes found, on both sides of the change."""
+    if version == "mps" and not torch.backends.mps.is_available() or version == "cuda" and not torch.cuda.is_available():
+        pytest.skip("requires this GPU")
+    rng = np.random.default_rng(seed)
+    BL, nt, P, C, K, T, t0, nb, lam = 32, 21, 4, 4, 3, 1024, 64, 28, 100.0
+    W = np.linalg.qr(rng.normal(size=(nt, P)) * np.hanning(nt)[:, None])[0].T.astype("f4")
+    chans = np.tile(np.arange(C), (K, 1))
+    TT = (rng.normal(size=(2, K, C, P)) * 5).astype("f4")
+    V = np.einsum("uklp,pt->uktl", TT, W)
+    bs = (np.arange(nb) >= nb // 2).astype("i8")
+    x = rng.normal(0, 0.3, (T, C))
+    edge = t0 + nb // 2 * BL
+    for t, k in ((edge - 40, 0), (edge - 12, 1), (edge - 3, 2), (edge + 9, 0), (edge + 30, 1)):
+        x[t : t + nt] += V[bs[(t - t0) // BL], k]
+    n = T - nt + 1
+    sb = bs[np.clip((np.arange(n) - t0) // BL, 0, nb - 1)]
+    corr = lambda y: np.array([[(y[t : t + nt] * V[sb[t], k]).sum() for t in range(n)] for k in range(K)], "f4")
+    WW = np.stack([[np.correlate(W[q], W[p], "full") for q in range(P)] for p in range(P)]).astype("f4")
+    ptr, idx = np.arange(K + 1) * K, np.tile(np.arange(K), K).astype("i4")
+    B, thr = corr(x), np.full((K, nb), 20.0, "f4")
+    if version == "serial":
+        G = [[np.einsum("lp,lq,pqd->d", X[j], X[k], WW) for k in range(K) for j in range(K)] for X in TT]
+        N, G = (TT**2).sum((2, 3)), np.array(G, "f4")
+        st, cl, am, _ = match._pursue(
+            B, N, lam, thr, ptr, idx, G, bs, TT, chans, chans.astype("i4"), WW, nt, t0, t0 + nb * BL, 5, 200
+        )
+    else:
+        dev = torch.device(version)
+        own = metal.Pursuit if version == "mps" else pursuit.Pursuit
+        p = own(chans, ptr, idx, np.repeat(np.arange(K), K), chans, WW, C, lam, 5, nt, dev)
+        put = lambda a, d="f4": torch.tensor(np.asarray(a).astype(d), device=dev)
+        A, b = put(TT), put(B)
+        G = torch.cat([p.gram(A), p.gram(A[1:], A[:1]), p.gram(A[:1], A[1:])])
+        _, s, r, _ = p.run(b, G, A, put(bs, "i4"), put(thr), t0, nb, table=put([[0, 2], [3, 1]], "i4"))
+        (cl, st), am, B = s.cpu().numpy().T, r[:, 0].cpu().numpy(), b.cpu().numpy()
+    assert len(st) >= 5
+    for t, k, a in zip(st, cl, am):
+        x[t : t + nt] -= a * V[bs[(t - t0) // BL], k]
+    d = (B - corr(x))[:, t0 : t0 + nb * BL]
+    assert np.abs(d[np.isfinite(d)]).max() < 0.02

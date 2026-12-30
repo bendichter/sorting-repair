@@ -13,12 +13,12 @@ SRC = """
 #include <metal_stdlib>
 using namespace metal;
 constant int BL = 32;
-struct Par { int K, C, P, L, T, nb, t0, nt, refr, cap, step, reach, pairs; float lam; };
+struct Par { int K, C, P, L, T, nb, t0, nt, refr, cap, step, reach, pairs, states; float lam; };
 
-// overlaps of the template pair q (units idx, src) at every lag. WW: 4 x 4 blocks (lag, components of unit idx, components of unit src)
-kernel void gram(device const float4* TT, device const float4x4* WW, device const int* ch, device const short* inv, device const int* idx, device const int* src, device float* G, constant Par& p, uint2 g [[thread_position_in_grid]]) {
+// overlaps of the template pair q (units idx, with templates TT, and src, with templates TS) at every lag. WW: 4 x 4 blocks (lag, components of unit idx, components of unit src)
+kernel void gram(device const float4* TT, device const float4* TS, device const float4x4* WW, device const int* ch, device const short* inv, device const int* idx, device const int* src, device float* G, constant Par& p, uint2 g [[thread_position_in_grid]]) {
   int q = g.x, u = g.y, j = idx[q], k = src[q], h = p.P / 4, D = 2 * p.nt - 1; float4x4 H[4]; for (int a = 0; a < h * h; a++) H[a] = float4x4(0);
-  device const float4* x = TT + ((long)u * p.K + j) * p.L * h; device const float4* y = TT + ((long)u * p.K + k) * p.L * h;
+  device const float4* x = TT + ((long)u * p.K + j) * p.L * h; device const float4* y = TS + ((long)u * p.K + k) * p.L * h;
   for (int l = 0; l < p.L; l++) { int m = inv[k * p.C + ch[j * p.L + l]]; if (m < 0) continue; for (int a = 0; a < h; a++) for (int b = 0; b < h; b++) { float4 v = x[l * h + a], w = y[m * h + b]; for (int c = 0; c < 4; c++) H[a * h + b][c] += v * w[c]; } }
   device float* o = G + ((long)u * p.pairs + q) * D; for (int d = 0; d < D; d++) { float s = 0; for (int a = 0; a < h * h; a++) for (int c = 0; c < 4; c++) s += dot(H[a][c], WW[d * h * h + a][c]); o[d] = s; }
 }
@@ -49,11 +49,13 @@ kernel void begin(device const int* cnt, device int* from, uint g [[thread_posit
 kernel void clip(device int* cnt, device const int* from, constant Par& p, uint g [[thread_position_in_grid]]) { cnt[0] = min(cnt[0], min(p.cap, from[0] + p.step)); }
 
 // subtract the spikes taken in this step (numbers from[0] to cnt - 1) from the correlations, one thread per interacting unit and spike. Two spikes can change the same value at once, so the additions are atomic
-kernel void update(device atomic_float* B, device const float* G, device const int* bs, device const int* ptr, device const int* idx, device uchar* dirty, device const int* cnt, device const int* from, device const int* S, device const float* R,
+kernel void update(device atomic_float* B, device const float* G, device const int* table, device const int* bs, device const int* ptr, device const int* idx, device uchar* dirty, device const int* cnt, device const int* from, device const int* S, device const float* R,
                    constant Par& p, uint2 g [[thread_position_in_grid]]) {
   int n = from[0] + g.y; if (n >= cnt[0]) return; int k = S[2 * n], t = S[2 * n + 1], q = ptr[k] + g.x; if (q >= ptr[k + 1]) return; int j = idx[q], s = t - p.t0, D = 2 * p.nt - 1, u = bs[clamp(s / BL, 0, p.nb - 1)]; float a = R[2 * n];
-  device const float* o = G + ((long)u * p.pairs + q) * D; device atomic_float* x = B + (long)j * p.T + t - p.nt + 1; int lo = max(0, p.nt - 1 - t), hi = min(D, p.T - t + p.nt - 1); for (int d = lo; d < hi; d++) atomic_fetch_sub_explicit(x + d, a * o[d], memory_order_relaxed);
-  int b0 = max(0, (s - p.nt + 1) / BL), b1 = min(p.nb - 1, (s + p.nt - 1) / BL); for (int b = b0; b <= b1; b++) dirty[(long)j * p.nb + b] = 1;
+  device atomic_float* x = B + (long)j * p.T + t - p.nt + 1; int lo = max(0, p.nt - 1 - t), hi = min(D, p.T - t + p.nt - 1), b0 = max(0, (s - p.nt + 1) / BL), b1 = min(p.nb - 1, (s + p.nt - 1) / BL);
+  // each stretch of one state has correlations with the templates of that state
+  for (int b = b0, d = lo; b <= b1; b++) { int e = b == b1 ? hi : min(hi, (b + 1) * BL - s + p.nt - 1); device const float* o = G + ((long)table[u * p.states + bs[b]] * p.pairs + q) * D; for (; d < e; d++) atomic_fetch_sub_explicit(x + d, a * o[d], memory_order_relaxed); }
+  for (int b = b0; b <= b1; b++) dirty[(long)j * p.nb + b] = 1;
 }
 // refractory period of the spikes taken
 kernel void hold(device uchar* lock, device const int* cnt, device const int* from, device const int* S, constant Par& p, uint g [[thread_position_in_grid]]) {
@@ -84,8 +86,8 @@ class Pursuit:
         self.D = 2 * nt - 1
         self.reach = (nt - 2) // BL + 1 if reach is None else reach  # at least as far as two spikes interact
 
-    def _par(self, T, nb, t0):
-        p = np.zeros(1, dtype=[("i", "i4", 13), ("f", "f4", 1)])
+    def _par(self, T, nb, t0, states=1):
+        p = np.zeros(1, dtype=[("i", "i4", 14), ("f", "f4", 1)])
         p["i"] = (
             self.K,
             self.C,
@@ -100,20 +102,23 @@ class Pursuit:
             self.step,
             self.reach,
             len(self.idx),
+            states,
         )
         p["f"] = self.lam
         return torch.tensor(p.view("i4"), device=self.dev)
 
-    def gram(self, TT):
-        """Overlaps (U, pairs, lags) of templates TT (U, K, L, P)."""
+    def gram(self, TT, spikes=None):
+        """Overlaps (U, pairs, lags) of templates TT (U, K, L, P) with each other, or with those of the spikes if given."""
+        TS = TT if spikes is None else spikes
         G = torch.empty((len(TT), len(self.idx), self.D), device=self.dev)
         self.lib.gram(
-            TT, self.WW, self.ch, self.inv, self.idx, self.src, G, self._par(0, 0, 0), threads=(len(self.idx), len(TT))
+            *(TT.contiguous(), TS.contiguous(), self.WW, self.ch, self.inv, self.idx, self.src, G, self._par(0, 0, 0)),
+            threads=(len(self.idx), len(TT)),
         )
         return G
 
-    def run(self, B, G, TA, bs, H, t0, nb, every=8):
-        """B (K, T): correlations, changed in place. H (K, nb): thresholds. G: overlaps from gram(). TA (U, K, L, P), bs: template state of each block. Returns the number of spikes, unit and time (n, 2), amplitude and gain (n, 2), all on the GPU, and the number of steps."""
+    def run(self, B, G, TA, bs, H, t0, nb, every=8, table=None):
+        """B (K, T): correlations, changed in place. H (K, nb): thresholds. G: overlaps from gram(). TA (U, K, L, P), bs: template state of each block. table (U, U): number in G for a spike in one state and a unit in the other. Returns the number of spikes, unit and time (n, 2), amplitude and gain (n, 2), all on the GPU, and the number of steps."""
         K, dev, z = self.K, self.dev, torch.zeros
         N = (TA**2).sum((2, 3))
         used = ((TA**2).sum((0, 3)) > 0).cpu().numpy()
@@ -134,7 +139,10 @@ class Pursuit:
         S = z((self.cap, 2), dtype=i4, device=dev)
         R = z((self.cap, 2), device=dev)
         use = torch.tensor(used.astype("u1"), device=dev)
-        par = self._par(B.shape[1], nb, t0)
+        U = len(TA)
+        par = self._par(B.shape[1], nb, t0, U)
+        if table is None:
+            table = torch.arange(U, dtype=i4, device=dev)[:, None].repeat(1, U)
         lib = self.lib
         n = 0
         steps = 0
@@ -145,7 +153,9 @@ class Pursuit:
                 lib.begin(cnt, frm, threads=1)
                 lib.accept(M, Q, O, A, V, self.ch, use, cnt, frm, S, R, par, threads=(K, nb))
                 lib.clip(cnt, frm, par, threads=1)
-                lib.update(B, G, bs, self.ptr, self.idx, dirty, cnt, frm, S, R, par, threads=(self.most, self.step))
+                lib.update(
+                    *(B, G, table, bs, self.ptr, self.idx, dirty, cnt, frm, S, R, par), threads=(self.most, self.step)
+                )
                 lib.hold(lock, cnt, frm, S, par, threads=self.step)
                 steps += 1
             m = int(cnt.item())

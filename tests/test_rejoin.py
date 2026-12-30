@@ -16,7 +16,7 @@ def sorter(second_place=0.0):
     t = np.arange(61) - 25.0
     W = np.linalg.qr(np.stack([np.exp(-((t / w) ** 2)) for w in (3, 5, 9, 15)], 1))[0].T.astype("f4")
     s = Repairer.__new__(Repairer)
-    s.rec, s.W, s.min_spikes, s._log = types.SimpleNamespace(geom=geom, nc=16), W, 40, lambda *a: None
+    s.rec, s.W, s.min_spikes, s._log = types.SimpleNamespace(geom=geom, nc=16, fs=FS), W, 40, lambda *a: None
     s.t0, s.chans = 0.0, np.tile(np.arange(16), (16, 1))
     T = [
         np.exp(-np.hypot(geom[:, 0] - 30, geom[:, 1] - z) / 25)[:, None] * a * (np.exp(-((t / w) ** 2)) @ W.T)
