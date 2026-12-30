@@ -67,12 +67,26 @@ def alignment(motion, st, depth, amp, rec, bin_s=2.0, win=250.0):
     return float(np.mean(out))
 
 
-def better(start, st, depth, amp, rec):
-    """Compare the own estimate with the one that begins with the Motion `start`. Both are made from one half of the spikes,
-    and the other half shows how well they line up. Returns the two values of alignment: own, and with `start`."""
-    h = np.random.default_rng(0).random(len(st)) < 0.5
-    both = [estimate(st[h], depth[h], amp[h], rec, start=s) for s in (None, start)]
-    return [alignment(m, st[~h], depth[~h], amp[~h], rec) for m in both]
+def choose(st, depth, amp, rec, given=None, margin=0.01, far=40.0):
+    """The motion with which spikes line up best. Returns it, its name, and the alignment of each candidate.
+
+    "usual": pairs of time bins are compared up to 50 um apart. It cannot see a larger jump, and does not show that it failed.
+    "wide": the movement of long parts of the probe is found first, up to 200 um, and then what it leaves over.
+        Only for recordings in which these long parts move by more than `far`.
+    "given": begins with a Motion measured by another method.
+    One of the last two must be better than the usual one by `margin`."""
+    first = estimate(st, depth, amp, rec, max_disp=200.0, win=1000.0)
+    starts = {"usual": None}
+    if np.ptp(first.disp, axis=0).max() > far:
+        starts["wide"] = first
+    if given is not None:
+        starts["given"] = given
+    motions = {k: estimate(st, depth, amp, rec, start=m) for k, m in starts.items()}
+    if len(motions) == 1:
+        return motions["usual"], "usual", {}
+    score = {k: alignment(m, st, depth, amp, rec) for k, m in motions.items()}
+    best = max(score, key=lambda k: score[k] - (margin if k != "usual" else 0))
+    return motions[best], best, score
 
 
 def estimate(
