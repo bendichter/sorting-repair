@@ -22,10 +22,55 @@ class Motion:
         return self.disp[b, j] * (1 - f) + self.disp[b, j + 1] * f
 
 
+def sampled(motion, starts, lengths, fs, t0=None, bin_s=0.5):
+    """A Motion from a Motion object of SpikeInterface, for segments that follow each other.
+    t0: time of the first sample of each segment in seconds, on the clock of the motion.
+
+    SpikeInterface subtracts its displacement from the depth of a spike. Here it is added, so the sign changes.
+    The usual position at each depth, the median, becomes zero."""
+    starts, lengths = np.asarray(starts)[: len(lengths)], np.asarray(lengths)
+    n = int(starts[-1] + lengths[-1])
+    bs = int(bin_s * fs)
+    at = np.minimum((np.arange(int(np.ceil(n / bs))) + 0.5) * bs, n - 1)
+    seg = np.searchsorted(starts, at, "right") - 1
+    z = np.asarray(motion.spatial_bins_um, "f8")
+    p = np.zeros((len(at), len(z)))
+    for s in np.unique(seg):
+        k = seg == s
+        t = (at[k] - starts[s]) / fs + (0 if t0 is None else t0[s])
+        for j in range(len(z)):
+            p[k, j] = np.interp(t, motion.temporal_bins_s[s], motion.displacement[s][:, j])
+    if not np.isfinite(p).all():
+        raise ValueError("The motion has values that are not finite.")
+    return Motion(np.median(p, 0) - p, z, bs)
+
+
 def estimate(
-    st, depth, amp, rec, bin_s=2.0, dy=1.0, max_disp=50.0, win=250.0, smooth=1.0, sweeps=8, sd_nb=3.0, neff=5.0
+    st,
+    depth,
+    amp,
+    rec,
+    bin_s=2.0,
+    dy=1.0,
+    max_disp=50.0,
+    win=250.0,
+    smooth=1.0,
+    sweeps=8,
+    sd_nb=3.0,
+    neff=5.0,
+    start=None,
 ):
-    """Cross-correlate every pair of time bins in overlapping depth windows, then solve for smooth motion."""
+    """Cross-correlate every pair of time bins in overlapping depth windows, then solve for smooth motion.
+    start: a Motion that is known already. Only the rest is estimated, and the result is the sum of both."""
+    if start is not None:
+        rest = estimate(
+            st, depth + start.at(st, depth), amp, rec, bin_s, dy, max_disp, win, smooth, sweeps, sd_nb, neff
+        )
+        t = (np.arange(len(start.disp)) + 0.5) * start.bin
+        both = np.stack([start.at(t, z) + rest.at(t, z) for z in rest.z], 1)
+        mo = Motion(both - np.median(both, 0), rest.z, start.bin)
+        mo.noise = rest.noise
+        return mo
     bs = int(bin_s * rec.fs)
     T = int(np.ceil(rec.n / bs))
     z0, z1 = rec.geom[:, 1].min() - 40, rec.geom[:, 1].max() + 40

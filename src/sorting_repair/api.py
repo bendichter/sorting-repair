@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import motion as Mo
 from . import outcome
 from .preprocess import Recording, rows
 from .repairer import Repairer
@@ -114,6 +115,7 @@ def repair_sorting(
     seed=0,
     temp_folder=None,
     verbose=False,
+    motion=None,
 ):
     """Correct the units of a finished sorter: divide units that contain several neurons, join the parts of divided neurons,
     and find the spikes of the corrected units again in the recording.
@@ -141,6 +143,10 @@ def repair_sorting(
         Place for temporary files. Long recordings can need several GB. By default, the temporary folder of the system.
     verbose : bool, default: False
         If True, print the progress.
+    motion : spikeinterface.core.motion.Motion | None, default: None
+        Motion of the probe measured by another method, for example with the preset "medicine" of
+        spikeinterface.preprocessing.compute_motion. Useful for movements of more than about 50 um, which the own estimate
+        can miss. The repair estimates what this motion leaves over, and adds it. The recording must not be corrected with it.
 
     Returns
     -------
@@ -175,7 +181,12 @@ def repair_sorting(
     cl = v["unit_index"].astype("i8")
     if len(st):
         geom = recording.get_channel_locations()[:, :2]
-        new = _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log)
+        if motion is not None:
+            if motion.direction != "y" or motion.num_segments != len(traces.lengths):
+                raise ValueError("The motion must be along y, and have the same segments as the recording.")
+            t0 = [recording.get_start_time(s) for s in range(len(traces.lengths))]
+            motion = Mo.sampled(motion, traces.starts, traces.lengths, fs, t0)
+        new = _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log, motion)
     else:
         new = dict(st=st, cl=cl, am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"), back={})
 
@@ -218,12 +229,12 @@ def repair_sorting(
     return repaired, dict(original_units=table, amplitudes=am, scores=np.sqrt(np.maximum(gn, 0)).astype("f4"))
 
 
-def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log):
+def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log, motion=None):
     """The repair on plain arrays. st, cl: spike times over all segments, and units. Returns the new spikes, and the
     original units that were put back, with their new numbers."""
     with tempfile.TemporaryDirectory(prefix="sorting_repair_", dir=temp_folder) as tmp:
         rec = Recording(traces, geom, fs=fs, device=torch.device(device) if device else None)
-        s = Repairer(rec, st, cl, log=log, seed=seed)
+        s = Repairer(rec, st, cl, log=log, seed=seed, motion=motion)
         s.spill = str(Path(tmp) / "waveforms")
         r = s.regroup() if keep_spikes else s.run()
         event = r.get("event")

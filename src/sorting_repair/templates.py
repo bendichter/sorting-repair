@@ -36,13 +36,14 @@ def fit(S, N, chans, geom, bins, grid, ls=20.0, rho=0.97, ld=10.0, mean_shrink=1
     No template gets a norm above `cap` times the norm of the mean waveform at the displacement of a typical spike."""
     K, D, L, P = S.shape
     out = np.zeros((K, len(grid), L, P), "f4")
+    most = max(24, round(24 * D / 41))  # 24 of the 41 bins of the usual range
 
     def one(k):
         b = np.flatnonzero(N[k] > 0)
         if len(b) == 0:
             return
-        if len(b) > 24:  # keep the best sampled bins
-            b = np.sort(b[np.argsort(-N[k, b])[:24]])
+        if len(b) > most:  # keep the best sampled bins
+            b = np.sort(b[np.argsort(-N[k, b])[:most]])
         p = geom[chans[k]].astype("f8")
         y = (S[k, b] / N[k, b][:, None, None]).astype("f8")
         ny = np.sqrt((y**2).sum((1, 2)))

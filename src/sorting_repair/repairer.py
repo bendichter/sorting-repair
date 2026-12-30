@@ -19,6 +19,7 @@ from .templates import WORKERS
 
 BINS = np.arange(-40, 41, 2.0)  # displacements at which spikes are averaged, in um
 GRID = np.arange(-40, 40.5, 1.0)  # displacements at which every unit has a template, in um
+WIDEST = 100  # both cover up to this if the probe moves farther than usual. The channels of a template reach about 160 um to each side on a Neuropixels probe
 
 
 @njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
@@ -113,6 +114,7 @@ class Repairer:
       TT (K, displacements, L, P): templates on the L channels around the peak channel, in a temporal basis of P waveforms
       W (P, NT): the temporal basis. pk (K): peak channel. depth (K): depth in um. n (K): number of spikes
       motion: displacement of the probe by time and depth
+      grid: displacements at which every unit has a template. bins: displacements at which spikes are averaged. In um
 
     Steps pass the spikes on in a dictionary r:
       st: time in samples. cl: unit. am: amplitude, 1 for a spike as large as its template
@@ -120,10 +122,12 @@ class Repairer:
       F (n, L, P): waveform with all other spikes subtracted. R: energy that the template leaves unexplained"""
 
     MOTION = dict(bin_s=0.2, sd=0.5)
+    bins, grid = BINS, GRID
 
-    def __init__(self, rec, st, cl, log=lambda *a: None, min_spikes=40, seed=0, thr=20.0, floor=5.4):
+    def __init__(self, rec, st, cl, log=lambda *a: None, min_spikes=40, seed=0, thr=20.0, floor=5.4, motion=None):
         """rec: preprocess.Recording. st, cl: spike times in samples and units. thr: smallest gain of a spike.
-        floor: units whose median spike score (in noise s.d.) is lower are mostly noise, and are left out of the result."""
+        floor: units whose median spike score (in noise s.d.) is lower are mostly noise, and are left out of the result.
+        motion: a motion.Motion measured by another method. What it leaves over is then estimated here and added."""
         self.rec, self.min_spikes, self.seed, self.thr, self.floor = rec, min_spikes, seed, thr, floor
         self.t0, self._log = time.time(), log
         self.quiet = False  # too few spikes to learn their shapes in the usual way (set by detect)
@@ -132,6 +136,12 @@ class Repairer:
         o = np.argsort(st, kind="stable")
         self.ids, c = np.unique(np.asarray(cl)[o], return_inverse=True)
         self.given = np.asarray(st, "i8")[o], c.astype("i4")
+        self.outside = motion
+
+    def cover(self, most):
+        """Make templates for displacements of up to `most` um to each side."""
+        self.bins = np.arange(-most, most + 1, 2.0)
+        self.grid = np.arange(-most, most + 0.5, 1.0)
 
     def log(self, *a):
         self._log(f"[{time.time() - self.t0:6.1f}s]", *a)
@@ -174,12 +184,15 @@ class Repairer:
         """Motion, and the first templates of the given units."""
         st, z, amp = self.detect()
         k = amp > 7
-        self.motion = Mo.estimate(st[k], z[k], amp[k], self.rec)
+        self.motion = Mo.estimate(st[k], z[k], amp[k], self.rec, start=self.outside)
         largest = float(np.abs(self.motion.disp).max())
         self.log(f"largest displacement of the probe: {largest:.0f} um")
-        if largest > -GRID[0]:
+        if largest > self.grid[-1]:
+            self.cover(int(min(WIDEST, 10 * np.ceil(largest / 10 + 0.5))))  # room for refine_motion
+            self.log(f"templates for displacements up to {self.grid[-1]:.0f} um")
+        if largest > WIDEST:
             warnings.warn(
-                f"The probe moves by up to {largest:.0f} um from its usual position. Units at times with more than {-GRID[0]:.0f} um can be wrong."
+                f"The probe moves by up to {largest:.0f} um from its usual position. Units at times with more than {WIDEST} um can be wrong."
             )
         c = self.sample()
         r = self.adopt(c)
@@ -198,12 +211,12 @@ class Repairer:
         self.mean = None
         self.pk = (M**2).sum(2).argmax(1).cpu().numpy()
         self.depth = rec.geom[self.pk, 1].astype("f4")
-        self.TT = np.zeros((K, len(GRID), self.chans.shape[1], P), "f4")
+        self.TT = np.zeros((K, len(self.grid), self.chans.shape[1], P), "f4")
         self.n = n
         for p in range(passes):
             r = self.measure(st, cl, chunks)
             self.refit(r)
-            e = (self.TT[:, len(GRID) // 2] ** 2).sum(2)
+            e = (self.TT[:, len(self.grid) // 2] ** 2).sum(2)
             best = self.chans[self.pk][np.arange(K), e.argmax(1)]
             move = (best != self.pk) & (e.max(1) > 0)
             if p < passes - 1 and move.any():
@@ -224,7 +237,7 @@ class Repairer:
             self.W,
             self.TT,
             self.chans[self.pk],
-            GRID,
+            self.grid,
             lambda i, z, f: self.motion.at(np.full(len(z), (i + f) * self.rec.STEP), z),
             self.depth,
             thr=self.thr,
@@ -344,7 +357,7 @@ class Repairer:
         K = len(self.TT)
         d = self.motion.at(r["st"], self.depth[r["cl"]])
         r["d"] = d
-        db = np.clip(np.round((d - BINS[0]) / 2), 0, len(BINS) - 1).astype(int)
+        db = np.clip(np.round((d - self.bins[0]) / 2), 0, len(self.bins) - 1).astype(int)
         self.n = np.bincount(r["cl"], minlength=K)
         F, cl = r["F"], r["cl"]
         u = np.arange(K) if units is None else np.unique(units)
@@ -353,8 +366,8 @@ class Repairer:
             m[u] = np.arange(len(u))
             j = np.flatnonzero(m[cl] >= 0)
             F, cl, db = F[j], m[cl[j]], db[j]
-        S, N = Tp.bin_stats(F, cl, db, len(u), len(BINS))
-        T = Tp.fit(S, N, self.chans[self.pk[u]], self.rec.geom, BINS, GRID)
+        S, N = Tp.bin_stats(F, cl, db, len(u), len(self.bins))
+        T = Tp.fit(S, N, self.chans[self.pk[u]], self.rec.geom, self.bins, self.grid)
         if len(u) < K:
             self.TT[u] = T
         else:
@@ -374,13 +387,13 @@ class Repairer:
         """Divide units whose spikes form two groups, unless the groups share a refractory period. Returns the number of new units."""
         o = np.argsort(r["cl"], kind="stable")
         e = np.searchsorted(r["cl"][o], np.arange(len(self.TT) + 1))
-        g0 = len(GRID) // 2
+        g0 = len(self.grid) // 2
 
         def one(k):
             j = o[e[k] : e[k + 1]]
             if len(j) < 2 * self.min_spikes:
                 return None
-            gi = np.clip(np.round(r["d"][j] - GRID[0]), 0, len(GRID) - 1).astype(int)
+            gi = np.clip(np.round(r["d"][j] - self.grid[0]), 0, len(self.grid) - 1).astype(int)
             T = self.TT[k]
             nrg = (T[g0] ** 2).sum(1)
             c = np.sort(np.argsort(-nrg)[:16])
@@ -434,10 +447,11 @@ class Repairer:
     def merge(self, r, max_d=8.0, thr=0.25, max_shift=5):
         """Merge pairs that are unimodal along their template difference, at the best relative time shift."""
         K = len(self.TT)
-        g = GRID
+        g = self.grid
         o = np.argsort(r["cl"], kind="stable")
         e = np.searchsorted(r["cl"][o], np.arange(K + 1))
-        gs = np.arange(len(g) // 2 - 16, len(g) // 2 + 17, 4)
+        far = int(g[-1]) - 24
+        gs = np.arange(len(g) // 2 - far, len(g) // 2 + far + 1, 4)
         W = self.W
         nt = W.shape[1]
         SH = {}  # SH[s] maps coefficients of a waveform to those of the waveform delayed by s samples
@@ -552,7 +566,7 @@ class Repairer:
             c = torch.tensor(r["cl"][j], device=rec.dev).long()
             for q, o in enumerate(off):
                 gi = torch.tensor(
-                    np.clip(np.round(d[a : a + 20000] + o - GRID[0]), 0, len(GRID) - 1).astype("i8"), device=rec.dev
+                    np.clip(np.round(d[a : a + 20000] + o - self.grid[0]), 0, len(self.grid) - 1).astype("i8"), device=rec.dev
                 )
                 t = TTt[c, gi]
                 L[a : a + 20000, q] = ((F * t).sum((1, 2)) - 0.5 * (t**2).sum((1, 2))).cpu().numpy()
@@ -601,7 +615,7 @@ class Repairer:
 
     def prune(self, r, min_norm=4.5):
         """Drop units with few spikes or a small template. Returns their number."""
-        nr = np.sqrt((self.TT[:, len(GRID) // 2] ** 2).sum((1, 2)))
+        nr = np.sqrt((self.TT[:, len(self.grid) // 2] ** 2).sum((1, 2)))
         k = (self.n >= self.min_spikes) & (nr > min_norm)
         d = int((~k).sum())
         self.keep(r, k)
@@ -613,7 +627,7 @@ class Repairer:
         """Units that are echoes of larger ones: most of their spikes sit at a fixed nonzero lag from a larger neighbor.
         These are parts of big spikes that a template does not cover (slow tails past the window), not neurons."""
         K = len(self.TT)
-        nr = np.sqrt((self.TT[:, len(GRID) // 2] ** 2).sum((1, 2)))
+        nr = np.sqrt((self.TT[:, len(self.grid) // 2] ** 2).sum((1, 2)))
         o = np.lexsort((r["st"], r["cl"]))
         e = np.searchsorted(r["cl"][o], np.arange(K + 1))
         z = self.rec.geom[self.pk][:, 1]
@@ -688,7 +702,7 @@ class Repairer:
 
     def align(self, r):
         """Shift spike times so that each unit's largest deflection, on its peak channel, defines its spike time."""
-        T = self.TT[:, len(GRID) // 2]
+        T = self.TT[:, len(self.grid) // 2]
         pc = (T**2).sum(2).argmax(1)
         w = T[np.arange(len(T)), pc] @ self.W
         sh = np.abs(w).argmax(1) - Dt.PRE
@@ -703,7 +717,7 @@ class Repairer:
         A neuron that drives a neighbor looks similar, but the driven neuron also fires on its own, and then the two do fire together at the rate expected by chance.
         near, lo, hi: in ms."""
         near, lo, hi, f0, f1 = (round(t * self.rec.fs / 1000) for t in (near, lo, hi, 20, 100))  # in samples
-        T = self.TT[:, len(GRID) // 2]
+        T = self.TT[:, len(self.grid) // 2]
         W = self.W
         nt = W.shape[1]
         z = self.rec.geom[self.pk]

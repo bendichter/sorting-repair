@@ -1,0 +1,99 @@
+"""Movements of the probe beyond the usual range, and motion measured by another method."""
+
+import warnings
+
+import numpy as np
+import pytest
+import spikeinterface.core as sc
+from conftest import FS, SECONDS, UNITS, simulate, with_probe
+from spikeinterface.core.motion import Motion as SIMotion
+
+from sorting_repair import motion as Mo
+from sorting_repair import repair_sorting
+from sorting_repair.repairer import GRID, Repairer
+
+
+def test_sign_agrees_with_spikeinterface():
+    from spikeinterface.sortingcomponents.motion.motion_interpolation import correct_motion_on_peaks
+
+    rng = np.random.default_rng(0)
+    n = FS * 100
+    t, z = np.arange(100) + 0.5, np.array([0.0, 1000.0])
+    m = SIMotion([np.stack([60 * np.sin(t / 15), 30 * np.sin(t / 15)], 1)], [t], z)
+    rec = with_probe(sc.NumpyRecording([np.zeros((n, 2), "int16")], FS), np.array([[0.0, 0.0], [0.0, 1000.0]]))
+    peaks = np.zeros(500, [("sample_index", "i8"), ("segment_index", "i8")])
+    peaks["sample_index"] = np.sort(rng.integers(FS, n - FS, 500))
+    loc = np.zeros(500, [("x", "f8"), ("y", "f8")])
+    loc["y"] = rng.uniform(0, 1000, 500)
+    theirs = correct_motion_on_peaks(peaks, loc, m, rec)["y"]
+    ours = Mo.sampled(m, [0, n], [n], FS)
+    ours = loc["y"] + ours.at(peaks["sample_index"], loc["y"])
+    gap = ours - theirs  # the usual position is zero here: a constant remains, which can change with depth
+    line = np.polyval(np.polyfit(loc["y"], gap, 1), loc["y"])
+    assert np.abs(gap - line).max() < 1.5
+
+
+def test_segments_and_start_times():
+    t = np.arange(10) + 0.5
+    a, b = np.zeros((10, 1)), np.full((10, 1), 20.0)
+    m = SIMotion([a, b], [t, t + 500], np.array([100.0]))
+    n = 10 * FS
+    d = Mo.sampled(m, [0, n, 2 * n], [n, n], FS, [0, 500]).disp[:, 0]
+    assert np.allclose(d[:20] - d[20:], 20)
+
+
+def shares(new, true):
+    """The share of the spikes of each neuron that its best new unit has, minus wrong ones."""
+    v, w = new.to_spike_vector(), true.to_spike_vector()
+    out = []
+    for u in range(UNITS):
+        s = w["sample_index"][w["unit_index"] == u]
+        best = 0
+        for q in range(len(new.unit_ids)):
+            x = v["sample_index"][v["unit_index"] == q]
+            i = np.clip(np.searchsorted(s, x), 1, len(s) - 1)
+            hit = (np.minimum(np.abs(s[i] - x), np.abs(s[i - 1] - x)) <= 9).sum()
+            best = max(best, hit / (len(s) + len(x) - hit)) if len(x) else best
+        out.append(best)
+    return np.array(out)
+
+
+@pytest.fixture(scope="module")
+def far():
+    drift = 70.0
+    x, geom, st, cl = simulate(1, drift)
+    rec = with_probe(sc.NumpyRecording([x], FS), geom)
+    true = sc.NumpySorting.from_samples_and_labels([st], [cl], FS)
+    t = np.arange(SECONDS) + 0.5
+    d = drift * np.sin(2 * np.pi * t / SECONDS)[:, None]
+    off = 8 * np.sin(2 * np.pi * t / 25)[:, None]  # the outside method is not exact
+    return rec, true, SIMotion([d + off], [t], np.array([150.0]))
+
+
+def test_known_motion_beyond_the_usual_range(far, monkeypatch):
+    rec, true, m = far
+    seen = []
+    start = Repairer.start
+    monkeypatch.setattr(Repairer, "start", lambda s: (start(s), seen.append(s))[0])
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", message="The probe moves")
+        new = repair_sorting(true, rec, motion=m, device="cpu")
+    s = seen[0]
+    assert s.grid[-1] == 80 and Repairer.grid is GRID
+    at = (np.arange(1, SECONDS - 1) + 0.5) * FS
+    d = -70 * np.sin(2 * np.pi * at / (SECONDS * FS))
+    err = s.motion.at(at, np.full(len(at), 150.0)) - d
+    assert np.median(np.abs(err - np.median(err))) < 3  # the error of the outside method was reduced
+    q = shares(new, true)
+    print(np.round(q, 2))
+    assert (q > 0.8).sum() >= UNITS - 3  # neurons at the ends leave the probe
+
+
+def test_wrong_motion_is_refused(far):
+    rec, true, m = far
+    bad = SIMotion(m.displacement * 2, m.temporal_bins_s * 2, m.spatial_bins_um)
+    with pytest.raises(ValueError, match="segments"):
+        repair_sorting(true, rec, motion=bad, device="cpu")
+    x = SIMotion([np.full_like(m.displacement[0], np.nan)], m.temporal_bins_s, m.spatial_bins_um)
+    with pytest.raises(ValueError, match="finite"):
+        repair_sorting(true, rec, motion=x, device="cpu")
