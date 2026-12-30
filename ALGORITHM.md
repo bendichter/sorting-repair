@@ -118,6 +118,16 @@ The spikes now belong to better units, and can measure the motion better than th
 
 The next match uses the new motion and the new templates.
 
+## Faulty contacts
+
+Some contacts of a probe can flip between two voltages at random, up to a thousand times per second. This is called random telegraph noise. Each flip is 1 to 3 samples long, and the whitening makes it look like a large spike. A template that fits these flips would collect hundreds of thousands of them.
+
+**Channels.** Before anything else, the package counts events in a sample of the recording that are at most 3 samples long and that no neighboring channel sees. Channels with more than 200 of these per second are left out, but never more than a quarter of all channels. Most neurons near such a contact are also seen by its neighbors. With `extra_outputs=True`, `noisy_channels` lists the channels that were left out.
+
+**Spikes.** Contacts that flip less often stay in, and can still add noise to a unit. The refractory period tells such noise from a neuron. A neuron cannot fire twice within about 1.5 ms, but noise can. In the final cleaning, the spikes of a unit are tested from the threshold up. The spikes in one range of sizes are compared with all spikes of the unit that are at least as large. If intervals of 0.8 to 1.6 ms are more than half as common as they would be by chance, the range is mostly noise. It is left out, and the next range is tested. The range is widened until a statistical test is sure of the answer (p < 0.05). If it never is, as in many units with few spikes, the spikes stay.
+
+The spikes are tested, and not the whole unit, because the unit of a true neuron on a faulty contact can hold ten times more noise than spikes. The test waits for the end, because splitting can often tell the neuron from the noise by the waveforms. When the test ran in every round, some of these neurons were lost.
+
 ## Final cleaning
 
 The last round is only a match over the whole recording. The result is then cleaned:
@@ -125,6 +135,7 @@ The last round is only a match over the whole recording. The result is then clea
 - **Small units** with fewer than 40 spikes, or with a template smaller than 4.5 times the noise, are left out. This is also done in every round.
 - **Echoes** are left out. Most of their spikes follow those of a larger neighbor at a fixed delay, so they are parts of its waveform. They stay in the model until here, because they are needed to subtract the large spikes completely.
 - **Spikes close to the threshold** are left out of a unit where noise is likely to outnumber true spikes. The upper half of the sizes shows how many small spikes to expect.
+- **Spikes that ignore the refractory period** are left out (see [Faulty contacts](#faulty-contacts)).
 - **Weak units** with a median size below 5.4 times the noise are left out.
 - **Spike times** are shifted so that the largest deflection of the template defines the time of a spike. Each unit has one shift. See [Spike times](#spike-times).
 - **Remaining parts** are joined when two units have nearly the same waveform at the same place, and never fire within 1.5 ms of each other although chance predicts it.

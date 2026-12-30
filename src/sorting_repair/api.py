@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import contacts
 from . import motion as Mo
 from . import outcome
 from .preprocess import Recording, rows
@@ -164,6 +165,8 @@ def repair_sorting(
           are neurons, or because of keep_spikes=True.
         * amplitudes: size of each spike relative to the template of its unit, in the order of repaired.to_spike_vector().
         * scores: size of each spike in noise standard deviations, in the same order.
+        * noisy_channels: ids of the channels that the repair did not use, because they flip between two voltages more than
+          200 times per second. Such flips look like spikes. At most a quarter of the channels is left out.
         * used_motion: True if the given motion was used, False if the own estimate was better or no motion was given.
     """
     from spikeinterface.core import NumpySorting
@@ -181,8 +184,15 @@ def repair_sorting(
         v = v[inside]
     st = v["sample_index"].astype("i8") + traces.starts[v["segment_index"]]
     cl = v["unit_index"].astype("i8")
+    noisy = np.zeros(0, int)
     if len(st):
         geom = recording.get_channel_locations()[:, :2]
+        dev = torch.device(device) if device else None
+        noisy = contacts.flickering(Recording(traces, geom, fs=fs, device=dev))
+        if len(noisy):
+            log(f"{len(noisy)} channels are left out: they flip between two voltages more than 200 times per second")
+            good = np.setdiff1d(np.arange(len(geom)), noisy)
+            traces, geom = SegmentReader(recording.select_channels(recording.channel_ids[good])), geom[good]
         if motion is not None:
             if motion.direction != "y" or motion.num_segments != len(traces.lengths):
                 raise ValueError("The motion must be along y, and have the same segments as the recording.")
@@ -229,7 +239,13 @@ def repair_sorting(
         share_of_new_unit=np.array([f[3] for f in fate], float),
     )
     scores = np.sqrt(np.maximum(gn, 0)).astype("f4")
-    return repaired, dict(original_units=table, amplitudes=am, scores=scores, used_motion=new["used"])
+    return repaired, dict(
+        original_units=table,
+        amplitudes=am,
+        scores=scores,
+        used_motion=new["used"],
+        noisy_channels=recording.channel_ids[noisy],
+    )
 
 
 def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log, motion=None):

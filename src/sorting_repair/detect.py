@@ -72,7 +72,9 @@ def noise_levels(rec, hop=1500, start=1.2, full=1.4):
         z = torch.einsum("cd,djt->cjt", S, z).abs()  # (C, shapes, T)
         out.append((near @ z.unfold(2, 2 * w, w)[:, :, :m].median(3).values.mean(1)).cpu().numpy())
     q = np.concatenate(out, 1)[:, : int(np.ceil(rec.n / hop))]
-    usual = [np.median(x[x > 0.1]) if (x > 0.1).any() else 1.0 for x in q]  # without silent windows: normal is about 0.7
+    usual = [
+        np.median(x[x > 0.1]) if (x > 0.1).any() else 1.0 for x in q
+    ]  # without silent windows: normal is about 0.7
     q = q / np.array(usual)[:, None]
     return (1 + (q - 1) * np.clip((q - start) / (full - start), 0, 1)).astype("f4")
 

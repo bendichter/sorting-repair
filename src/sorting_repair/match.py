@@ -535,8 +535,12 @@ class Matcher:
                         self._cache.pop(next(iter(self._cache)))
                     self._cache[k] = self.gpu.gram(TA[u : u + 1])
                 G.append(self._cache[k])
-            table = np.repeat(np.arange(len(g))[:, None], len(g), 1)  # which of G to use for (state of the spike, state of the other unit)
-            for u, v in {(int(of[b + x]), int(of[b + y])) for b in np.flatnonzero(np.diff(of)) for x, y in ((0, 1), (1, 0))}:
+            table = np.repeat(
+                np.arange(len(g))[:, None], len(g), 1
+            )  # which of G to use for (state of the spike, state of the other unit)
+            for u, v in {
+                (int(of[b + x]), int(of[b + y])) for b in np.flatnonzero(np.diff(of)) for x, y in ((0, 1), (1, 0))
+            }:
                 table[u, v] = len(G)
                 G.append(self.gpu.gram(TA[v : v + 1], TA[u : u + 1]))
             G = G[0] if len(G) == 1 else torch.cat(G)

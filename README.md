@@ -62,11 +62,14 @@ With `keep_spikes=True`, units are only divided and joined. The result has exact
 - **Segments.** Several segments are treated as one recording, one after the other. Spike times in the result belong to the segments again. Spikes of different segments are never compared as duplicates. The filters, the waveforms and the statistics of spike intervals do run across the borders, which can affect the few spikes within some milliseconds of a border.
 - **Channels.** The recording needs a probe with 16 channels or more. The repair is weak on tetrodes.
 - **Sampling rate.** Near 30 kHz.
+- **Motion.** The repair measures the motion of the probe itself. If another method has measured it, you can give the result with `motion=`. It is used only if spikes line up better with it.
+- **Faulty channels.** Channels that flip between two voltages more than 200 times per second are left out, because these flips look like spikes. `details["noisy_channels"]` lists them. Remove channels with other faults before the repair.
 
 ## Limits
 
 - Neurons that the sorter missed completely are not searched for.
 - A few neurons that were good before can be worse afterwards. In each group of test recordings, these were up to 4 neurons.
+- Movements of the probe are followed up to 100 µm from its usual position. The package warns when the probe moves farther.
 - Short recordings give few spikes for each neuron, and the repair needs them to make templates. In a section of 2 minutes with about 170 spikes for each known neuron, it found 77 of 100 known neurons, and Kilosort4 had found 87 (its units came from the whole recording of 45 minutes). On the whole recording, the repair raised this number from 87 to 92.
 - Speed depends on the number of units and channels, and on the processor cores as well as the GPU. Three test recordings on two machines:
 
@@ -129,7 +132,34 @@ Bad units are units with a score below 0.8 for every known neuron. They can be c
 
 The simulations from tidesort's simulator also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 635 after it.
 
-These are the results of version `52c8da5`, on a Mac Studio. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
+### Large movements
+
+Until 2026-12-30, the repair could not see jumps of the probe over about 50 µm. After such a jump it could be worse than the original sorting, without a warning. This is corrected. The table shows new simulations with 175 neurons each and movements of up to about 130 µm.
+
+| Movement | Recordings | Neurons | Kilosort4 | Repair |
+|---|---|---|---|---|
+| One or more sudden jumps | 10 | 1,750 | 791 | **1,222** |
+| Slow drift over a long distance | 4 | 700 | 431 | **529** |
+| Slow waves | 4 | 700 | 10 | **345** |
+
+Six of the recordings with jumps were made after the correction was finished. In these, the repair finds 679 of 1,050 neurons and Kilosort4 finds 364. In all 18 recordings, up to 4 neurons per recording were found by Kilosort4 only.
+
+### Faulty contacts
+
+In a recording from a monkey ([DANDI:000620](https://dandiarchive.org/dandiset/000620)), a third of the contacts flip between two voltages at random, up to 1,700 times per second. Until 2026-12-30, the repair took these flips for spikes and added millions of false ones. It now leaves out the worst channels, and spikes that ignore the refractory period of their unit (see [Faulty contacts](ALGORITHM.md#faulty-contacts)). The table shows 5 minutes of this recording on 384 channels, and two copies with 40 added neurons each.
+
+| | Kilosort4 | Repair before | Repair now |
+|---|---|---|---|
+| Spikes | 582,341 | 3,298,627 | 963,134 |
+| Units with more than 5% of intervals under 1.5 ms | 1 | 51 | **0** |
+| Added neurons found, first copy | 34 | 34 | **37** |
+| Added neurons found, second copy | 28 | 31 | **32** |
+
+The two copies were also used to choose between versions of the rules, so results on other recordings may be lower.
+
+### Version
+
+The figure and the first tables show version `52c8da5`, on a Mac Studio. The current version was run again on the 35 recordings of Kilosort4 and Lupin. It finds the same number of neurons in each row, except for the real recordings with added neurons, where it finds 135 instead of 134. The bad units were not counted again, and DARTsort was not run again. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
 
 ## Installation
 

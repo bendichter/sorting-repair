@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import torch
 from numba import njit
+from scipy.special import pdtr, pdtrc
 from scipy.stats import poisson
 
 from . import cluster as Cl
@@ -306,8 +307,9 @@ class Repairer:
         dropped = self.prune(r)
         echo = self.satellites(r)
         self.keep(r, ~echo)
-        trimmed = self.trim(r)
-        weak = self.weak(r)
+        trimmed = self.trim(r) + self.purify(r)
+        self.n = np.bincount(r["cl"], minlength=len(self.TT))
+        weak = self.weak(r) | (self.n < self.min_spikes)
         self.keep(r, ~weak)
         self.align(r)
         joined = self.rejoin(r)
@@ -572,7 +574,8 @@ class Repairer:
             c = torch.tensor(r["cl"][j], device=rec.dev).long()
             for q, o in enumerate(off):
                 gi = torch.tensor(
-                    np.clip(np.round(d[a : a + 20000] + o - self.grid[0]), 0, len(self.grid) - 1).astype("i8"), device=rec.dev
+                    np.clip(np.round(d[a : a + 20000] + o - self.grid[0]), 0, len(self.grid) - 1).astype("i8"),
+                    device=rec.dev,
                 )
                 t = TTt[c, gi]
                 L[a : a + 20000, q] = ((F * t).sum((1, 2)) - 0.5 * (t**2).sum((1, 2))).cpu().numpy()
@@ -696,6 +699,44 @@ class Repairer:
                     break
             keep[j] = x >= cut
         for z in list(r):
+            r[z] = r[z][keep]
+        return int((~keep).sum())
+
+    def purify(self, r, step=0.25, top=12.0, most=0.5, sure=0.05):
+        """Drop the weakest spikes of a unit as long as they ignore its refractory period. A neuron cannot fire twice within about 1.5 ms,
+        but noise can. From the threshold up, spikes in one band of scores are compared with all spikes that are at least as strong:
+        if intervals of 0.8 to 1.6 ms are more than half as common as intervals of 10 to 50 ms, per ms, the band is mostly noise.
+        The band is widened until a Poisson test is sure of the answer. If it never is, the spikes stay.
+        This is only done at the end. In the rounds it costs neurons: a unit with a neuron and more noise loses both, before splitting can tell them apart."""
+        q = np.sqrt(np.maximum(r["gn"], 0))
+        o = np.lexsort((r["st"], r["cl"]))
+        e = np.searchsorted(r["cl"][o], np.arange(len(self.TT) + 1))
+        a0, a1, b0, b1 = (round(t * self.rec.fs / 1000) for t in (0.8, 1.6, 10, 50))
+        keep = np.ones(len(q), bool)
+
+        def pairs(t, lo, hi):
+            """Number of pairs of spikes that are lo to hi samples apart."""
+            return (np.searchsorted(t, t + hi) - np.searchsorted(t, t + lo)).sum()
+
+        for k in range(len(self.TT)):
+            j = o[e[k] : e[k + 1]]
+            t, x = r["st"][j], q[j]
+            cut = np.sqrt(self.thr)
+            while len(x) and cut < min(top, x.max()):
+                u = t[x >= cut]
+                short, usual = pairs(u, a0, a1), pairs(u, b0, b1)
+                hi, noise, neuron = cut, False, False
+                while not (noise or neuron) and hi < x.max():
+                    hi += step
+                    v = t[x >= hi]  # pairs with at least one spike in the band: all pairs without those above the band
+                    n = short - pairs(v, a0, a1)
+                    limit = most * (usual - pairs(v, b0, b1)) * (a1 - a0) / (b1 - b0)
+                    noise, neuron = n > 0 and pdtrc(n - 1, limit) < sure, pdtr(n, limit) < sure
+                if not noise:
+                    break
+                cut = hi
+            keep[j[x < cut]] = False
+        for z in list(r) if not keep.all() else ():
             r[z] = r[z][keep]
         return int((~keep).sum())
 

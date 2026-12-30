@@ -167,9 +167,7 @@ def test_quiet_calibration_window():
 
 def test_match_near_motion_boundary():
     """Move a noiseless event one sample within the same motion state."""
-    rec = SimpleNamespace(
-        n_chunks=1, nc=1, dev=torch.device("cpu"), STEP=60000, NFFT=65536, PAD=2768, n=60000
-    )
+    rec = SimpleNamespace(n_chunks=1, nc=1, dev=torch.device("cpu"), STEP=60000, NFFT=65536, PAD=2768, n=60000)
     rec.read = lambda i: None
     rec.noise = lambda i, n, ch: np.ones((1, n), "f4")
     x = torch.zeros((rec.NFFT, 1))
@@ -225,9 +223,7 @@ def test_fixed_spikes_are_exactly_those_of_the_input(segments):
     units = {"a": a, "b": b, "small": np.array([7, 7, 90000])}
     cut = len(x) // segments
     cuts = [(k * cut, (k + 1) * cut) for k in range(segments)]
-    s = sc.NumpySorting.from_unit_dict(
-        [{u: t[(t >= p) & (t < q)] - p for u, t in units.items()} for p, q in cuts], FS
-    )
+    s = sc.NumpySorting.from_unit_dict([{u: t[(t >= p) & (t < q)] - p for u, t in units.items()} for p, q in cuts], FS)
     new, d = repair_sorting(
         s, recording(*[x[p:q] for p, q in cuts]), keep_spikes=True, device="cpu", extra_outputs=True
     )
@@ -308,7 +304,12 @@ def test_joining_depends_on_time_not_samples(fs, lag, joined):
 @pytest.mark.parametrize("version", ["serial", "cpu", "mps", "cuda"])
 def test_matching_across_a_state_change_equals_direct_subtraction(version, seed):
     """After the search, the correlations must be those of the signal minus the spikes found, on both sides of the change."""
-    if version == "mps" and not torch.backends.mps.is_available() or version == "cuda" and not torch.cuda.is_available():
+    if (
+        version == "mps"
+        and not torch.backends.mps.is_available()
+        or version == "cuda"
+        and not torch.cuda.is_available()
+    ):
         pytest.skip("requires this GPU")
     rng = np.random.default_rng(seed)
     BL, nt, P, C, K, T, t0, nb, lam = 32, 21, 4, 4, 3, 1024, 64, 28, 100.0
