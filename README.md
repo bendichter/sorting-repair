@@ -45,12 +45,12 @@ pandas.DataFrame(details["original_units"])
 | left out | No new unit has a fifth of its spikes |
 | unchanged | The repair lost it, but its spike times show that it is a neuron, so it was put back |
 
-With `keep_spikes=True`, units are only divided and joined, and spikes are not searched for again.
+With `keep_spikes=True`, units are only divided and joined. The result has exactly the spikes of the input, at the same times. Units that are too small to repair stay as they are. A joined unit can contain a spike twice if both of its parts had it.
 
 ## Input
 
 - **Preprocessing.** Use the recording before motion correction and whitening. The repair does both itself, and warns if the recording already has them. Filters and a common reference do no harm.
-- **Segments.** Several segments are treated as one recording, one after the other. Spike times in the result belong to the segments again.
+- **Segments.** Several segments are treated as one recording, one after the other. Spike times in the result belong to the segments again. Spikes of different segments are never compared as duplicates. The filters, the waveforms and the statistics of spike intervals do run across the borders, which can affect the few spikes within some milliseconds of a border.
 - **Channels.** The recording needs a probe with 16 channels or more. The repair is weak on tetrodes.
 - **Sampling rate.** Near 30 kHz.
 

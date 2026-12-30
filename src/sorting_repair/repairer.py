@@ -298,11 +298,13 @@ class Repairer:
         return r
 
     def regroup(self, rounds=3):
-        """Split and merge, and leave the spikes as they are. Units with few spikes or without a clear waveform are left out."""
+        """Split and merge, without a search for spikes. Units with few spikes or without a clear waveform are left out.
+        Merging shifts times. r["event"] is the number of each spike in self.given, which has the original time."""
         r = self.start()
         if self.sample() is not None:
             r = self.measure(*self.given)
             self.refit(r)
+        r["event"] = np.arange(len(self.given[0]))
         for it in range(rounds):
             dropped = self.prune(r)
             if not len(self.TT):
@@ -315,7 +317,7 @@ class Repairer:
             self.log(
                 f"round {it + 1}: {n_split} parts split off, {merged} merged, {dropped} dropped, motion changed by {moved} um"
             )
-            r = self.measure(r["st"][o], r["cl"][o])
+            r = {**self.measure(r["st"][o], r["cl"][o]), "event": r["event"][o]}
             self.refit(r)
         self.log(f"  {self.rejoin(r)} joined")
         return r
@@ -323,7 +325,13 @@ class Repairer:
     def nothing(self):
         """An empty result, for recordings in which no unit was found."""
         self.log("no units found")
-        return dict(st=np.zeros(0, "i8"), cl=np.zeros(0, "i4"), am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"))
+        return dict(
+            st=np.zeros(0, "i8"),
+            cl=np.zeros(0, "i4"),
+            am=np.zeros(0, "f4"),
+            gn=np.zeros(0, "f4"),
+            event=np.zeros(0, "i8"),
+        )
 
     # ---- single steps
 
@@ -584,14 +592,10 @@ class Repairer:
         )
         A = A + kron(lap(T), eye(nw)) / sd**2 + kron(eye(T), lap(nw)) / 3.0**2 + eye(N) * 1e-6
         new = spsolve(A.tocsc(), rhs).reshape(T, nw)
-        new -= (
-            np.median(new - np.repeat(m.disp, max(1, round(m.bin / bs)), 0)[:T])
-            if T != len(m.disp)
-            else np.median(new - m.disp)
-        )
-        ch = np.sqrt(
-            np.mean((new - (m.disp if T == len(m.disp) else np.repeat(m.disp, round(m.bin / bs), 0)[:T])) ** 2)
-        )
+        at = ((np.arange(T) + 0.5) * bs // m.bin).astype(int)  # the old bin at the center of each new one
+        old = m.disp[np.clip(at, 0, len(m.disp) - 1)]
+        new -= np.median(new - old)
+        ch = np.sqrt(np.mean((new - old) ** 2))
         self.motion = Mo.Motion(new, m.z, bs)
         return round(float(ch), 2)
 

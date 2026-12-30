@@ -12,7 +12,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Ben Dichter" }]
 keywords = ["spike sorting", "electrophysiology", "Neuropixels", "SpikeInterface", "probe drift"]
-dependencies = ["numpy", "scipy", "torch", "numba", "scikit-learn", "spikeinterface>=0.106"]
+dependencies = ["numpy", "scipy", "torch", "numba", "scikit-learn", "spikeinterface>=0.106.2"]
 
 [project.optional-dependencies]
 test = ["pytest", "pandas"]

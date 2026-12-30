@@ -129,7 +129,8 @@ def repair_sorting(
         The recording that was sorted, with a probe. Use it before motion correction and whitening, because the repair
         does both itself. Filters and a common reference do no harm.
     keep_spikes : bool, default: False
-        If True, units are only divided and joined. Spikes are not searched for again.
+        If True, units are only divided and joined. The result then has exactly the spikes of the input, at the same times.
+        Spikes that cannot be assigned stay together in their original unit, for example those of units with few spikes.
     extra_outputs : bool, default: False
         If True, also return a dictionary with details.
     device : str | torch.device | None, default: None
@@ -152,11 +153,13 @@ def repair_sorting(
         * original_units: dictionary of arrays with one value per original unit, ready for pandas.DataFrame: unit_id,
           num_spikes, result, new_unit_id (-1 if there is none), share_of_its_spikes (in the new unit) and share_of_new_unit
           (that it explains). The results are "kept", "merged", "split", "changed", "left out", and "unchanged" for units that
-          the repair lost and that were put back because their spike times show that they are neurons.
+          the repair lost and that were put back with exactly their original spikes: because their spike times show that they
+          are neurons, or because of keep_spikes=True.
         * amplitudes: size of each spike relative to the template of its unit, in the order of repaired.to_spike_vector().
         * scores: size of each spike in noise standard deviations, in the same order.
     """
     from spikeinterface.core import NumpySorting
+    from spikeinterface.core.base import minimum_spike_dtype
 
     _check(sorting, recording)
     log = (lambda *a: print(*a, flush=True)) if verbose else (lambda *a: None)
@@ -171,24 +174,27 @@ def repair_sorting(
     st = v["sample_index"].astype("i8") + traces.starts[v["segment_index"]]
     cl = v["unit_index"].astype("i8")
     if len(st):
-        new = _repair(
-            traces, recording.get_channel_locations()[:, :2], fs, st, cl, keep_spikes, device, seed, temp_folder, log
-        )
+        geom = recording.get_channel_locations()[:, :2]
+        new = _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log)
     else:
-        new = dict(st=st, cl=cl, am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"), back=np.zeros(0, int))
+        new = dict(st=st, cl=cl, am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"), back={})
 
     # numbers of the new units, and the spikes in the order of a spike vector
-    _, new["cl"] = np.unique(new["cl"], return_inverse=True)
+    names, new["cl"] = np.unique(new["cl"], return_inverse=True)
+    back = {k: int(np.searchsorted(names, j)) for k, j in new["back"].items()}
     o = np.lexsort((new["cl"], new["st"]))
     st1, cl1, am, gn = (new[k][o] for k in ("st", "cl", "am", "gn"))
     n0, n1 = len(unit_ids), int(cl1.max()) + 1 if len(cl1) else 0
-    fate, share = outcome.compare(st, cl, st1, cl1, n0, n1, round(0.0004 * fs))
-    back = set(new["back"].tolist())
-    segment = np.searchsorted(traces.starts, st1, "right") - 1
-    parts = [segment == s for s in range(len(traces.lengths))]
-    repaired = NumpySorting.from_samples_and_labels(
-        [st1[k] - traces.starts[s] for s, k in enumerate(parts)], [cl1[k] for k in parts], fs, unit_ids=np.arange(n1)
-    )
+    apart = lambda t: outcome.apart(t, traces.starts, fs)
+    fate, share = outcome.compare(apart(st), cl, apart(st1), cl1, n0, n1, round(0.0004 * fs))
+    fate = [("unchanged", back[k], 1.0, 1.0) if k in back else f for k, f in enumerate(fate)]
+    for k, j in back.items():  # units with common spikes do not explain a unit that was put back
+        share[:, j] = np.arange(n0) == k
+    spikes = np.zeros(len(st1), minimum_spike_dtype)
+    spikes["segment_index"] = np.searchsorted(traces.starts, st1, "right") - 1
+    spikes["sample_index"] = st1 - traces.starts[spikes["segment_index"]]
+    spikes["unit_index"] = cl1
+    repaired = NumpySorting(spikes, fs, np.arange(n1), num_segments=len(traces.lengths))  # the last ones can be empty
     if n1:
         main = share.argmax(0)
         best = share[main, np.arange(n1)]
@@ -196,7 +202,7 @@ def repair_sorting(
             "main_original_unit", np.array([str(unit_ids[k]) if x > 0 else "" for k, x in zip(main, best)])
         )
         repaired.set_property("main_original_share", best)
-    result = np.array(["unchanged" if k in back else f[0] for k, f in enumerate(fate)], dtype="U9")
+    result = np.array([f[0] for f in fate], dtype="U9")
     log(f"{n0} units and {len(st)} spikes before, {n1} units and {len(st1)} spikes after")
     log("original units: " + ", ".join(f"{n} {q}" for q, n in zip(*np.unique(result, return_counts=True))))
     if not extra_outputs:
@@ -205,7 +211,7 @@ def repair_sorting(
         unit_id=np.asarray(unit_ids),
         num_spikes=np.bincount(cl, minlength=n0),
         result=result,
-        new_unit_id=np.array([-1 if f[0] == "left out" and k not in back else f[1] for k, f in enumerate(fate)], int),
+        new_unit_id=np.array([-1 if f[0] == "left out" else f[1] for f in fate], int),
         share_of_its_spikes=np.array([f[2] for f in fate], float),
         share_of_new_unit=np.array([f[3] for f in fate], float),
     )
@@ -213,26 +219,37 @@ def repair_sorting(
 
 
 def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log):
-    """The repair on plain arrays. st, cl: spike times over all segments, and units. Returns the new spikes, and the original units that were put back."""
+    """The repair on plain arrays. st, cl: spike times over all segments, and units. Returns the new spikes, and the
+    original units that were put back, with their new numbers."""
     with tempfile.TemporaryDirectory(prefix="sorting_repair_", dir=temp_folder) as tmp:
         rec = Recording(traces, geom, fs=fs, device=torch.device(device) if device else None)
         s = Repairer(rec, st, cl, log=log, seed=seed)
         s.spill = str(Path(tmp) / "waveforms")
         r = s.regroup() if keep_spikes else s.run()
+        event = r.get("event")
         r = {q: r[q] for q in ("st", "cl", "am", "gn")}  # lets go of the waveforms before the folder is removed
         st0, cl0 = s.given
-        o = np.argsort(r["st"], kind="stable")
-        k0, k1 = len(s.ids), int(r["cl"].max()) + 1 if len(o) else 0
-        back = outcome.lost(st0, cl0, r["st"][o], r["cl"][o], k0, k1, fs)
-        if len(back):
-            log(
-                f"{len(back)} original units are put back: their spike times show that they are neurons, and no new unit has their spikes"
-            )
+        apart = lambda t: outcome.apart(t, traces.starts, fs)
+        k0, k1 = len(s.ids), int(r["cl"].max()) + 1 if len(r["cl"]) else 0
+        if keep_spikes:
+            r["st"] = st0[event]  # the steps shift the times to compare waveforms: the result has the original ones
+            add = np.ones(len(st0), bool)
+            add[event] = False
+            back = np.flatnonzero(np.bincount(cl0[add], minlength=k0) == np.bincount(cl0, minlength=k0))
+            why = "they have few spikes or no clear waveform"
+        else:
+            o = np.argsort(r["st"], kind="stable")
+            back = outcome.lost(apart(st0), cl0, apart(r["st"][o]), r["cl"][o], k0, k1, fs)
+            o = np.lexsort((r["st"], r["cl"]))
+            twice = outcome.repeats(apart(r["st"][o]), r["cl"][o], r["gn"][o], round(0.0005 * fs))
+            o = np.sort(o[~twice])
+            r = {q: r[q][o] for q in r}
+            add = np.isin(cl0, back)
+            why = "their spike times show that they are neurons, and no new unit has their spikes"
+        if add.any():
+            if len(back):
+                log(f"{len(back)} original units are put back: {why}")
             am, gn = s.given_fit()
-            m = np.isin(cl0, back)
-            add = dict(st=st0, cl=k1 + cl0, am=am, gn=gn)
-            r = {q: np.concatenate([r[q], add[q][m]]) for q in r}
-    o = np.lexsort((r["st"], r["cl"]))
-    twice = outcome.repeats(r["st"][o], r["cl"][o], r["gn"][o], round(0.0005 * fs))
-    o = np.sort(o[~twice])
-    return {**{q: r[q][o] for q in r}, "back": s.ids[back]}
+            old = dict(st=st0, cl=k1 + cl0, am=am, gn=gn)
+            r = {q: np.concatenate([r[q], old[q][add]]) for q in r}
+    return {**r, "back": {int(s.ids[k]): k1 + int(k) for k in back}}

@@ -1,6 +1,7 @@
 """Greedy matching pursuit with PyTorch operations only, for NVIDIA GPUs.
 
 The same method as in metal.py: all spikes that beat every candidate in their own neighborhood (shared channels, nearby times) are taken at once.
+Of equal candidates, the one with the lowest unit and then the earliest block wins, as in match._pursue.
 PyTorch has no kernels of one's own on CUDA, so each step works on lists: the candidates, the spikes taken, and the blocks whose values these changed."""
 
 import numpy as np
@@ -40,6 +41,13 @@ class Pursuit:
                 G[u, a : a + 40000] = H.reshape(len(j), -1) @ self.WW
         return G
 
+    def _best(self, g, b, c, u, nb):
+        """Candidates (values g, blocks b, channels c, used channels u) that no other one exceeds on shared channels, up to `reach` blocks away."""
+        Q = torch.zeros(self.C * nb, device=self.dev)
+        Q.scatter_reduce_(0, (c * nb + b[:, None]).view(-1), torch.where(u, g[:, None], 0.0).view(-1), "amax")
+        Q = Fn.max_pool1d(Q.view(self.C, 1, nb), 2 * self.reach + 1, 1, self.reach)[:, 0]
+        return torch.nonzero(((Q[c, b[:, None]] <= g[:, None]) | ~u).all(1))[:, 0]
+
     def run(self, B, G, TA, bs, H, t0, nb):
         """B (K, T): correlations, changed in place. H (K, nb): thresholds. G: overlaps from gram(). TA (U, K, L, P), bs: template state of each block. Returns the number of spikes, unit and time (n, 2), amplitude and gain (n, 2), all on the GPU, and the number of steps."""
         K, T, lam, dev = self.K, B.shape[1], self.lam, self.dev
@@ -63,10 +71,10 @@ class Pursuit:
             g = M[k, b]
             u = used[k]
             c = self.ch[k]
-            Q = torch.zeros(self.C * nb, device=dev)
-            Q.scatter_reduce_(0, (c * nb + b[:, None]).view(-1), torch.where(u, g[:, None], 0.0).view(-1), "amax")
-            Q = Fn.max_pool1d(Q.view(self.C, 1, nb), 2 * self.reach + 1, 1, self.reach)[:, 0]
-            take = torch.nonzero(((Q[c, b[:, None]] <= g[:, None]) | ~u).all(1))[:, 0][: min(self.step, self.cap - n)]
+            take = self._best(g, b, c, u, nb)
+            order = torch.arange(len(take), 0, -1, device=dev).float()  # candidates are sorted by unit and block
+            take = take[self._best(order, b[take], c[take], u[take], nb)]  # those left that interact are equal
+            take = take[: min(self.step, self.cap - n)]
             k, b, g = k[take], b[take], g[take]
             t, x = A[k, b], V[k, b]
             units.append(k), times.append(t), amps.append(x), gains.append(g)

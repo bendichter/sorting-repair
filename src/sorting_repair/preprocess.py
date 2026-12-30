@@ -171,18 +171,39 @@ class Recording:
         ev = torch.nn.functional.max_pool1d((ev.T[None] > 0).float(), 61, 1, 30)[0].T
         return ev.numpy() == 0
 
+    def _usable(self, ids, rng):
+        """Windows (chunk, first sample) of 30000 samples to measure the noise in: the first half of the chunks ids, without silent ones.
+        A window is silent if no channel changes in half of its samples or more (gaps filled with a constant, or the end of the recording).
+        Other windows replace the silent ones."""
+        rest = [(i, self.PAD + h) for i in range(self.n_chunks) for h in (0, 30000)]
+        first = [(int(i), self.PAD) for i in ids]
+        out = []
+        for i, a in first + [rest[j] for j in rng.permutation(len(rest))]:
+            if len(out) == len(first):
+                break
+            if (i, a) in out:
+                continue
+            x = self.read(i)[a : a + 30000, : self.nc]
+            if (x[1:] == x[:-1]).all(1).mean() < 0.5:
+                out.append((i, a))
+        if not out:
+            raise ValueError("The recording has no signal: all channels are constant in nearly all of it.")
+        return out
+
     def _fit(self, tw, rng, n_seg=16):
         d = np.linalg.norm(self.geom[:, None] - self.geom[None], axis=-1)
         near = d < 60
         ids = np.unique(np.linspace(1, max(1, self.n_chunks - 2), n_seg).astype(int)).clip(0, self.n_chunks - 1)
-        segs = [self.chunk(i).cpu().numpy()[self.PAD : self.PAD + 30000] for i in ids]
+        at = self._usable(ids, rng)
+        part = lambda i, a: self.chunk(i).cpu().numpy()[a : a + 30000]
+        segs = [part(*x) for x in at]
         L = 40
         if tw:
             ac = np.zeros(L + 1)
             for x in segs:
                 q = self._quiet(x, near)
                 y = np.where(q, x, 0)
-                y = y / (x.std(0) if q.all() else np.maximum(y.std(0), 1e-6))
+                y = y / np.maximum(x.std(0) if q.all() else y.std(0), 1e-6)
                 for k in range(L + 1):
                     m = q[k:] & q[: len(q) - k]
                     ac[k] += (y[k:] * y[: len(y) - k]).sum() / max(1, m.sum())
@@ -199,7 +220,7 @@ class Recording:
             w[-L:] = hw[1:][::-1]
             g = np.fft.rfft(h * w).real
             self.H = torch.tensor(self.hp * g / np.sqrt((g**2).mean()), dtype=torch.float32, device=self.dev)[:, None]
-            segs = [self.chunk(i).cpu().numpy()[self.PAD : self.PAD + 30000] for i in ids]
+            segs = [part(*x) for x in at]
         C = np.zeros((self.nc, self.nc))
         N = np.zeros_like(C)
         for x in segs:
@@ -212,11 +233,12 @@ class Recording:
         for c in range(self.nc):  # local ZCA
             j = np.argsort(d[c], kind="stable")[:32]
             e, v = np.linalg.eigh(C[np.ix_(j, j)])
-            e = np.maximum(e, 1e-3 * e.max())
+            e = np.maximum(e, max(1e-3 * e.max(), 1e-12))
             W[j, c] = v @ (v[0] / np.sqrt(e))
         s = np.zeros(self.nc)
         k = 0
         for x in segs[::4]:
             s += np.median(np.abs(x @ W), 0) / 0.6745
             k += 1
+        s = np.where(s > 1e-6 * s.max(), s, np.inf)  # channels without a signal stay at zero
         self.Wh = torch.tensor(W / (s / k), dtype=torch.float32, device=self.dev)

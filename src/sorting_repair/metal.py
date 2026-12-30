@@ -1,6 +1,7 @@
 """Greedy matching pursuit on an Apple GPU.
 
 The CPU version (match._pursue) takes one spike at a time. Here all spikes that beat every candidate in their own neighborhood (shared channels, nearby times) are taken at once.
+Of equal candidates, the one with the lowest unit and then the earliest block wins, in both versions.
 Both versions keep the correlations B of every unit with the data and subtract precomputed template overlaps G from them for each spike taken."""
 
 import numpy as np
@@ -31,16 +32,16 @@ kernel void scan(device const float* B, device const float* N, device const int*
   M[i] = x; A[i] = a; V[i] = (m + p.lam) / (n + p.lam);
 }
 
-// largest score on channel c in block b
-kernel void chmax(device const float* M, device const int* cp, device const int* ci, device float* Q, device uchar* news, constant Par& p, uint2 g [[thread_position_in_grid]]) {
-  int c = g.x, b = g.y; if (!news[c * p.nb + b]) return; news[c * p.nb + b] = 0; float m = 0; for (int q = cp[c]; q < cp[c + 1]; q++) m = max(m, M[(long)ci[q] * p.nb + b]); Q[c * p.nb + b] = m;
+// largest score on channel c in block b, and the first unit that has it
+kernel void chmax(device const float* M, device const int* cp, device const int* ci, device float* Q, device int* O, device uchar* news, constant Par& p, uint2 g [[thread_position_in_grid]]) {
+  int c = g.x, b = g.y; if (!news[c * p.nb + b]) return; news[c * p.nb + b] = 0; float m = 0; int o = 0; for (int q = cp[c]; q < cp[c + 1]; q++) { float x = M[(long)ci[q] * p.nb + b]; if (x > m) { m = x; o = ci[q]; } } Q[c * p.nb + b] = m; O[c * p.nb + b] = o;
 }
 
 // take candidates that no other candidate beats on shared channels, up to p.reach blocks away
-kernel void accept(device const float* M, device const float* Q, device const int* A, device const float* V, device const int* ch, device const uchar* use, device atomic_int* cnt, device const int* from, device int* S, device float* R,
+kernel void accept(device const float* M, device const float* Q, device const int* O, device const int* A, device const float* V, device const int* ch, device const uchar* use, device atomic_int* cnt, device const int* from, device int* S, device float* R,
                    constant Par& p, uint2 g [[thread_position_in_grid]]) {
   int k = g.x, b = g.y; long i = (long)k * p.nb + b; float m = M[i]; if (m <= 0) return; int x0 = max(0, b - p.reach), x1 = min(p.nb - 1, b + p.reach);
-  for (int l = 0; l < p.L; l++) { if (!use[k * p.L + l]) continue; device const float* q = Q + ch[k * p.L + l] * p.nb; for (int x = x0; x <= x1; x++) if (q[x] > m) return; }
+  for (int l = 0; l < p.L; l++) { if (!use[k * p.L + l]) continue; int c = ch[k * p.L + l] * p.nb; for (int x = x0; x <= x1; x++) { float v = Q[c + x]; if (v > m) return; if (v == m) { int o = O[c + x]; if (o < k || (o == k && x < b)) return; } } }
   int n = atomic_fetch_add_explicit(cnt, 1, memory_order_relaxed); if (n >= min(p.cap, from[0] + p.step)) return; S[2 * n] = k; S[2 * n + 1] = A[i]; R[2 * n] = V[i]; R[2 * n + 1] = m;
 }
 kernel void begin(device const int* cnt, device int* from, uint g [[thread_position_in_grid]]) { from[0] = cnt[0]; }
@@ -128,6 +129,7 @@ class Pursuit:
         A = z((K, nb), dtype=i4, device=dev)
         V = z((K, nb), device=dev)
         Q = z((self.C, nb), device=dev)
+        O = z((self.C, nb), dtype=i4, device=dev)
         cnt, frm = z(1, dtype=i4, device=dev), z(1, dtype=i4, device=dev)
         S = z((self.cap, 2), dtype=i4, device=dev)
         R = z((self.cap, 2), device=dev)
@@ -139,9 +141,9 @@ class Pursuit:
         while True:
             for _ in range(every):
                 lib.scan(B, N, self.ch, bs, lock, dirty, news, M, A, V, H, par, threads=(K, nb))
-                lib.chmax(M, cp, ci, Q, news, par, threads=(self.C, nb))
+                lib.chmax(M, cp, ci, Q, O, news, par, threads=(self.C, nb))
                 lib.begin(cnt, frm, threads=1)
-                lib.accept(M, Q, A, V, self.ch, use, cnt, frm, S, R, par, threads=(K, nb))
+                lib.accept(M, Q, O, A, V, self.ch, use, cnt, frm, S, R, par, threads=(K, nb))
                 lib.clip(cnt, frm, par, threads=1)
                 lib.update(B, G, bs, self.ptr, self.idx, dirty, cnt, frm, S, R, par, threads=(self.most, self.step))
                 lib.hold(lock, cnt, frm, S, par, threads=self.step)

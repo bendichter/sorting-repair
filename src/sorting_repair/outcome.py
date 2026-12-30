@@ -5,6 +5,12 @@ from numba import njit
 from scipy.stats import poisson
 
 
+def apart(st, starts, fs):
+    """Times st of segments that follow each other (starts: first sample of each, and the end), moved apart by one second for each
+    segment. Spikes of different segments are then never close to each other."""
+    return st + (np.searchsorted(starts, st, "right") - 1) * round(fs)
+
+
 @njit(cache=True)
 def repeats(st, cl, gn, dt):
     """st, cl sorted by unit and time. True for spikes less than dt samples from a better one of the same unit."""

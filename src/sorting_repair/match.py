@@ -109,13 +109,13 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
                     A[j, bb] = ai
                     if M[j, bb] != old:
                         heapq.heappush(heap, (np.float32(-M[j, bb]), j, bb))
-    # polish: lift each spike that overlaps another one and re-place it at the best nearby time and unit
+    # polish: lift each spike that overlaps another one and re-place it at the best nearby time and unit. The state is always that of the block
     order = np.argsort(st[:n])
     for z in range(n * npass):
         o = order[z % n]
         t = st[o]
         k = np.int64(cl[o])
-        us = seg[t // sl]
+        us = bs[(t - t0) // BL]
         hit = False
         for y in range(1, 400):  # any other spike on a neighbouring unit within one waveform?
             for q2 in ((z % n) - y, (z % n) + y):
@@ -151,7 +151,7 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
             j = np.int64(idx[q])
             for s in range(max(t0, t - rad), min(t0 + nb * BL, t + rad + 1)):
                 if lock[j, s - t0] == 0 and B[j, s] + lam > 0:
-                    v = (B[j, s] + lam) ** 2 * den[us, j] - lam
+                    v = (B[j, s] + lam) ** 2 * den[bs[(s - t0) // BL], j] - lam
                     if v > bv:
                         bv = v
                         bk = j
@@ -159,6 +159,8 @@ def _pursue(B, NN, lam, thr, ptr, idx, GG, seg, sl, nt, t0, t1, refr, maxsp, npa
         if bv < thr[bk, (bt - t0) // BL]:
             bk = k
             bt = t
+        us = bs[(bt - t0) // BL]
+        G = GG[us]
         a = (B[bk, bt] + lam) * den[us, bk]
         st[o] = bt
         cl[o] = bk
@@ -193,7 +195,7 @@ def _seen(TT, ui, ki, uj, kj, d, chans, inv, WD):
 @njit(cache=True, nogil=True)
 def _fit_given(F, st, cl, ss, TT, NN, lam, chans, inv, WD, nt, sweeps=4):
     """Amplitudes and gains of given spikes (st sorted), fitted together with the penalty of _pursue. F (n, L, P): filtered data at each spike.
-    Only the scores at the spikes are needed. As in _pursue, a spike is subtracted with the templates of its own time segment."""
+    Only the scores at the spikes are needed. Each spike has the templates of its own state ss, also where two states meet."""
     n = len(st)
     b = np.zeros(n, np.float32)
     am = np.zeros(n, np.float32)
@@ -210,15 +212,13 @@ def _fit_given(F, st, cl, ss, TT, NN, lam, chans, inv, WD, nt, sweeps=4):
         first[i] = lo
         m += i - lo
     at = np.zeros(n + 1, np.int64)
-    fro = np.zeros(m, np.float32)
-    to = np.zeros(m, np.float32)  # score that i gets from the earlier spike j, and gives to it
+    both = np.zeros(m, np.float32)  # score that i gets from the earlier spike j, and gives to it
     for i in range(n):
         at[i + 1] = at[i] + i - first[i]
         for j in range(first[i], i):
             q = at[i] + j - first[i]
             d = st[i] - st[j]
-            fro[q] = _seen(TT, ss[j], cl[i], ss[j], cl[j], d + nt - 1, chans, inv, WD)
-            to[q] = fro[q] if ss[i] == ss[j] else _seen(TT, ss[i], cl[j], ss[i], cl[i], nt - 1 - d, chans, inv, WD)
+            both[q] = _seen(TT, ss[i], cl[i], ss[j], cl[j], d + nt - 1, chans, inv, WD)
     for w in range(sweeps):
         for i in range(n):  # b: score of each spike with all other spikes subtracted
             N = NN[ss[i], cl[i]]
@@ -229,10 +229,10 @@ def _fit_given(F, st, cl, ss, TT, NN, lam, chans, inv, WD, nt, sweeps=4):
             if x == 0:
                 continue
             for j in range(first[i], i):
-                b[j] -= x * to[at[i] + j - first[i]]
+                b[j] -= x * both[at[i] + j - first[i]]
             j = i + 1
             while j < n and first[j] <= i:
-                b[j] -= x * fro[at[j] + i - first[j]]
+                b[j] -= x * both[at[j] + i - first[j]]
                 j += 1
     return am, gn
 
@@ -443,6 +443,13 @@ class Matcher:
             seg[s] = keys[k]
         return np.stack(G), seg, sl
 
+    def edges(self, ns, sl):
+        """First sample of each of ns time segments, and the end. The search looks at blocks of BL samples, each with one state: that
+        of the segment at its center. A change of the state is therefore moved to the nearest edge of a block."""
+        m0 = self.rec.PAD - 256
+        e = m0 + -((m0 + BL // 2 - np.arange(1, ns) * sl) // BL) * BL
+        return np.r_[0, np.maximum(e, 0), self.rec.NFFT]
+
     def _gram(self, key, D):
         if key in self._cache:
             return self._cache[key]
@@ -535,9 +542,10 @@ class Matcher:
         def work(i, B, Y, TA, G, seg, sl):
             N = (TA**2).sum((2, 3))
             loud = level(i)
+            state = lambda t: seg[np.searchsorted(self.edges(len(seg), sl), t, "right") - 1]
             if given is not None:
                 st, cl, F = Y
-                am, gn = _fit_given(F, st, cl, seg[st // sl], TA, N, np.float32(self.lam), self.chans, self.inv, WD, nt)
+                am, gn = _fit_given(F, st, cl, state(st), TA, N, np.float32(self.lam), self.chans, self.inv, WD, nt)
             else:
                 st, cl, am, gn = _pursue(
                     B,
@@ -566,7 +574,7 @@ class Matcher:
                     cl,
                     am,
                     TA,
-                    seg[st // sl],
+                    state(st),
                     self.chans,
                     self.inv,
                     self.WW,
@@ -636,9 +644,10 @@ class Matcher:
                     if u == 0:
                         B = self.correlate(D, Y)
                     else:
+                        e = self.edges(len(seg), sl)
                         for s in np.flatnonzero(seg == u):
-                            if s * sl < T:
-                                self.correlate(D, Y, B, slice(s * sl, (s + 1) * sl))
+                            if e[s] < T:
+                                self.correlate(D, Y, B, slice(e[s], e[s + 1]))
                 if onto:
                     x = gpu(i, B, Y, g, TA, seg, sl)
                     while len(q) >= 2 * self.workers:

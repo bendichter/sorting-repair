@@ -171,9 +171,9 @@ Splitting alone does not help, because it also divides neurons that were whole. 
 
 **Long recordings.** Recordings of 30 minutes or more use a part of the data in the first three rounds: 15 to 22 minutes, spread evenly. The last two rounds use everything.
 
-**GPU.** Filters, detection and the comparison of the data with the templates run on an NVIDIA or Apple GPU when there is one. The search for spikes in the match has three versions. The CPU version takes one spike at a time. The two GPU versions take all spikes at once that are the best in their neighborhood, because spikes that share no channels or lie far apart in time do not affect each other. `metal.py` has the version for Apple GPUs, and `pursuit.py` the one for NVIDIA. The split and the merge run on the CPU.
+**GPU.** Filters, detection and the comparison of the data with the templates run on an NVIDIA or Apple GPU when there is one. The search for spikes in the match has three versions. The CPU version takes one spike at a time. The two GPU versions take all spikes at once that are the best in their neighborhood, because spikes that share no channels or lie far apart in time do not affect each other. When equal spikes compete, all versions take the one of the first unit. `metal.py` has the version for Apple GPUs, and `pursuit.py` the one for NVIDIA. The split and the merge run on the CPU.
 
-**Fixed spikes.** With `keep_spikes=True`, three rounds of splitting, merging and following the motion are made, and the spikes are not searched for again. The final cleaning is then limited to joining remaining parts and bursts.
+**Fixed spikes.** With `keep_spikes=True`, three rounds of splitting, merging and following the motion are made, and the spikes are not searched for again. The final cleaning is then limited to joining remaining parts and bursts. The steps shift times to compare waveforms, but the result has the original time of every spike. Spikes of units that the steps leave out stay together in their original unit, and duplicates are not removed.
 
 ## Limits of the method
 
