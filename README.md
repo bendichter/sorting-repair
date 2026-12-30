@@ -2,7 +2,7 @@
 
 Repairs the units of a finished spike sorter. It divides units that contain several neurons, joins the parts of divided neurons, and then finds the spikes of the corrected units again in the recording. It follows the motion of the probe, which causes many of these errors.
 
-It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4, Lupin and DARTsort. On simulated recordings in which the probe moves, Kilosort4 goes from 172 to 323 of 384 known neurons, and the number of bad units falls from 689 to 63. See [Results](#results).
+It works on [SpikeInterface](https://github.com/SpikeInterface/spikeinterface) objects, so it can follow any sorter that SpikeInterface can run or read. It has been tested on Kilosort4, Lupin and DARTsort. On simulated recordings in which the probe moves, Kilosort4 goes from 172 to 323 of 384 known neurons, and the number of bad units falls from 689 to 62. See [Results](#results).
 
 > [!WARNING]
 > This is a development version. An AI model (Claude) wrote the code and ran the tests. No person has reviewed the code yet. Keep the original sorting, and compare.
@@ -71,7 +71,7 @@ With `keep_spikes=True`, units are only divided and joined. The result has exact
 
 ## Results
 
-<img src="docs/results.png" alt="Six panels, one for each group of recordings and sorter. In each, the curve of the scores after the repair stays high for more neurons than the original result and the best automatic merging. Bars below the curves show fewer bad units after the repair. The tables below give the numbers.">
+<img src="docs/results-fa98d46.png" alt="Six panels, one for each group of recordings and sorter. In each, the curve of the scores after the repair stays high for more neurons than the original result and the best automatic merging. Bars below the curves show fewer bad units after the repair. The tables below give the numbers.">
 
 Each curve shows the scores of all known neurons, sorted from best to worst. The score is 1 minus the share of missed spikes and the share of wrong spikes. A neuron counts as found when its score is at least 0.8. The gray curve is wider, so that it can be seen where the orange one lies on it. There, merging changed nothing or almost nothing.
 
@@ -82,13 +82,13 @@ Number of known neurons found (score of at least 0.8). "Best merging" is the bes
 | Recordings | Sorter | Neurons | Sorter alone | Best merging | Merging, then matching | Repair |
 |---|---|---|---|---|---|---|
 | MEArec simulations, moving probe | Kilosort4 | 384 | 172 | 260 | 279 | **323** |
-| MEArec simulations, moving probe | Lupin | 384 | 273 | 304 | 307 | **337** |
-| MEArec simulations, moving probe | DARTsort | 384 | 197 | 302 | 289 | **345** |
+| MEArec simulations, moving probe | Lupin | 384 | 273 | 304 | 307 | **339** |
+| MEArec simulations, moving probe | DARTsort | 384 | 197 | 302 | 289 | **344** |
 | MEArec simulations, still probe | Kilosort4 | 192 | 156 | 159 | 169 | **173** |
 | MEArec simulations, still probe | Lupin | 192 | 169 | 169 | 166 | **182** |
 | MEArec simulations, still probe | DARTsort | 192 | 180 | **181** | 157 | **181** |
 | Simulations of the Kilosort4 paper | Kilosort4 | 1,800 | 1,434 | 1,456 | 1,570 | **1,734** |
-| Real recordings with added neurons | Kilosort4 | 154 | 111 | 111 | 105 | **134** |
+| Real recordings with added neurons | Kilosort4 | 154 | 111 | 111 | 105 | **135** |
 
 The repair finds clearly more neurons than the best merging in every row (sign test, p < 0.005), except for DARTsort on the still probe, where both find 181. It finds clearly more than merging and matching in every row except Kilosort4 on the still probe (p = 0.3).
 
@@ -97,8 +97,8 @@ The true times of the MEArec simulations jump by up to about 0.4 ms when the pro
 | Sorter | Sorter alone | Best merging | Merging and matching | Repair |
 |---|---|---|---|---|
 | Kilosort4 | 173 | 264 | 287 | **336** |
-| Lupin | 284 | 315 | 319 | **351** |
-| DARTsort | 203 | 311 | 291 | **354** |
+| Lupin | 284 | 315 | 319 | **353** |
+| DARTsort | 203 | 311 | 291 | **353** |
 
 DARTsort 0.5.35 ran on a Mac with small changes that its authors have not checked, and they describe this version as not ready for production. Its results here say little about how well it can work.
 
@@ -106,17 +106,17 @@ Bad units are units with a score below 0.8 for every known neuron. They can be c
 
 | Recordings | Sorter | Sorter alone | Best merging | Repair |
 |---|---|---|---|---|
-| MEArec simulations, moving probe | Kilosort4 | 689 (316) | 310 (169) | **63** (17) |
-| MEArec simulations, moving probe | Lupin | 273 (108) | 195 (91) | **60** (10) |
-| MEArec simulations, moving probe | DARTsort | 647 (312) | 312 (193) | **48** (13) |
-| MEArec simulations, still probe | Kilosort4 | 77 (44) | 69 (42) | **15** (7) |
+| MEArec simulations, moving probe | Kilosort4 | 689 (316) | 310 (169) | **62** (16) |
+| MEArec simulations, moving probe | Lupin | 273 (108) | 195 (91) | **56** (11) |
+| MEArec simulations, moving probe | DARTsort | 647 (312) | 312 (193) | **50** (13) |
+| MEArec simulations, still probe | Kilosort4 | 77 (44) | 69 (42) | **17** (9) |
 | MEArec simulations, still probe | Lupin | 46 (27) | 46 (27) | **18** (11) |
 | MEArec simulations, still probe | DARTsort | 145 (136) | 137 (130) | **28** (21) |
 | Simulations of the Kilosort4 paper | Kilosort4 | 409 (106) | 365 (106) | **51** (16) |
 
-The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 636 after it.
+The simulations of the Kilosort4 paper also contain small background cells. Units that match one of them are not counted as bad. There are 376 of these before the repair and 635 after it.
 
-`bench/known_neurons.py` made these results with this package. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
+These are the results of version `fa98d46`, on a Mac Studio. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
 
 ## Installation
 
