@@ -146,7 +146,8 @@ def repair_sorting(
     motion : spikeinterface.core.motion.Motion | None, default: None
         Motion of the probe measured by another method, for example with the preset "medicine" of
         spikeinterface.preprocessing.compute_motion. Useful for movements of more than about 50 um, which the own estimate
-        can miss. The repair estimates what this motion leaves over, and adds it. The recording must not be corrected with it.
+        can miss. The repair estimates what this motion leaves over, and adds it. It then uses the result only if spikes line
+        up better with it than with the own estimate. The recording must not be corrected with this motion.
 
     Returns
     -------
@@ -163,6 +164,7 @@ def repair_sorting(
           are neurons, or because of keep_spikes=True.
         * amplitudes: size of each spike relative to the template of its unit, in the order of repaired.to_spike_vector().
         * scores: size of each spike in noise standard deviations, in the same order.
+        * used_motion: True if the given motion was used, False if the own estimate was better or no motion was given.
     """
     from spikeinterface.core import NumpySorting
     from spikeinterface.core.base import minimum_spike_dtype
@@ -188,7 +190,7 @@ def repair_sorting(
             motion = Mo.sampled(motion, traces.starts, traces.lengths, fs, t0)
         new = _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log, motion)
     else:
-        new = dict(st=st, cl=cl, am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"), back={})
+        new = dict(st=st, cl=cl, am=np.zeros(0, "f4"), gn=np.zeros(0, "f4"), back={}, used=False)
 
     # numbers of the new units, and the spikes in the order of a spike vector
     names, new["cl"] = np.unique(new["cl"], return_inverse=True)
@@ -226,7 +228,8 @@ def repair_sorting(
         share_of_its_spikes=np.array([f[2] for f in fate], float),
         share_of_new_unit=np.array([f[3] for f in fate], float),
     )
-    return repaired, dict(original_units=table, amplitudes=am, scores=np.sqrt(np.maximum(gn, 0)).astype("f4"))
+    scores = np.sqrt(np.maximum(gn, 0)).astype("f4")
+    return repaired, dict(original_units=table, amplitudes=am, scores=scores, used_motion=new["used"])
 
 
 def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, log, motion=None):
@@ -263,4 +266,4 @@ def _repair(traces, geom, fs, st, cl, keep_spikes, device, seed, temp_folder, lo
             am, gn = s.given_fit()
             old = dict(st=st0, cl=k1 + cl0, am=am, gn=gn)
             r = {q: np.concatenate([r[q], old[q][add]]) for q in r}
-    return {**r, "back": {int(s.ids[k]): k1 + int(k) for k in back}}
+    return {**r, "used": bool(s.used), "back": {int(s.ids[k]): k1 + int(k) for k in back}}

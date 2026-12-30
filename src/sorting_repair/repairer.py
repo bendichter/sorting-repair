@@ -127,7 +127,8 @@ class Repairer:
     def __init__(self, rec, st, cl, log=lambda *a: None, min_spikes=40, seed=0, thr=20.0, floor=5.4, motion=None):
         """rec: preprocess.Recording. st, cl: spike times in samples and units. thr: smallest gain of a spike.
         floor: units whose median spike score (in noise s.d.) is lower are mostly noise, and are left out of the result.
-        motion: a motion.Motion measured by another method. What it leaves over is then estimated here and added."""
+        motion: a motion.Motion measured by another method. What it leaves over is then estimated here and added.
+        It is used only if spikes line up better with it than with the own estimate."""
         self.rec, self.min_spikes, self.seed, self.thr, self.floor = rec, min_spikes, seed, thr, floor
         self.t0, self._log = time.time(), log
         self.quiet = False  # too few spikes to learn their shapes in the usual way (set by detect)
@@ -136,7 +137,7 @@ class Repairer:
         o = np.argsort(st, kind="stable")
         self.ids, c = np.unique(np.asarray(cl)[o], return_inverse=True)
         self.given = np.asarray(st, "i8")[o], c.astype("i4")
-        self.outside = motion
+        self.outside, self.used = motion, False  # used: whether the motion of the other method is used
 
     def cover(self, most):
         """Make templates for displacements of up to `most` um to each side."""
@@ -184,7 +185,14 @@ class Repairer:
         """Motion, and the first templates of the given units."""
         st, z, amp = self.detect()
         k = amp > 7
-        self.motion = Mo.estimate(st[k], z[k], amp[k], self.rec, start=self.outside)
+        st, z, amp = st[k], z[k], amp[k]
+        if self.outside is not None:
+            own, given = Mo.better(self.outside, st, z, amp, self.rec)
+            self.used = given > own
+            self.log(
+                f"alignment of spikes: {given:.3f} with the given motion, {own:.3f} without. It is {'used' if self.used else 'not used'}"
+            )
+        self.motion = Mo.estimate(st, z, amp, self.rec, start=self.outside if self.used else None)
         largest = float(np.abs(self.motion.disp).max())
         self.log(f"largest displacement of the probe: {largest:.0f} um")
         if largest > self.grid[-1]:

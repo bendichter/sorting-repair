@@ -45,6 +45,36 @@ def sampled(motion, starts, lengths, fs, t0=None, bin_s=0.5):
     return Motion(np.median(p, 0) - p, z, bs)
 
 
+def alignment(motion, st, depth, amp, rec, bin_s=2.0, win=250.0):
+    """How well spikes line up after a correction: the mean similarity of the map of depths and sizes in one time bin to the
+    maps of all other bins, in windows along the probe. At most 1."""
+    bs = int(bin_s * rec.fs)
+    T = int(np.ceil(rec.n / bs))
+    y = depth + motion.at(st, depth)
+    z0, z1 = depth.min(), depth.max()
+    nz = int(z1 - z0) + 1
+    la = np.log(amp)
+    size = np.searchsorted(np.quantile(la, np.linspace(0, 1, 7)[1:-1]), la)
+    k = (y >= z0) & (y <= z1)
+    R = np.bincount(((st[k] // bs) * 6 + size[k]) * nz + (y[k] - z0).astype("i8"), minlength=T * 6 * nz)
+    R = gaussian_filter1d(np.sqrt(R.astype("f4")).reshape(T, 6, nz), 2.5, axis=2)
+    out = []
+    for c in np.arange(min(win, nz) / 2, nz, win / 2):
+        x = R[:, :, max(0, int(c - win / 2)) : int(c + win / 2)]
+        x = (x - x.mean(2, keepdims=True)).reshape(T, -1)
+        rest = x.sum(0) - x
+        out.append((x * rest).sum(1) / (np.linalg.norm(x, axis=1) * np.linalg.norm(rest, axis=1) + 1e-6))
+    return float(np.mean(out))
+
+
+def better(start, st, depth, amp, rec):
+    """Compare the own estimate with the one that begins with the Motion `start`. Both are made from one half of the spikes,
+    and the other half shows how well they line up. Returns the two values of alignment: own, and with `start`."""
+    h = np.random.default_rng(0).random(len(st)) < 0.5
+    both = [estimate(st[h], depth[h], amp[h], rec, start=s) for s in (None, start)]
+    return [alignment(m, st[~h], depth[~h], amp[~h], rec) for m in both]
+
+
 def estimate(
     st,
     depth,

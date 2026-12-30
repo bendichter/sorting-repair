@@ -77,8 +77,9 @@ def test_known_motion_beyond_the_usual_range(far, monkeypatch):
     monkeypatch.setattr(Repairer, "start", lambda s: (start(s), seen.append(s))[0])
     with warnings.catch_warnings():
         warnings.filterwarnings("error", message="The probe moves")
-        new = repair_sorting(true, rec, motion=m, device="cpu")
+        new, x = repair_sorting(true, rec, motion=m, device="cpu", extra_outputs=True)
     s = seen[0]
+    assert x["used_motion"] and s.used
     assert s.grid[-1] == 80 and Repairer.grid is GRID
     at = (np.arange(1, SECONDS - 1) + 0.5) * FS
     d = -70 * np.sin(2 * np.pi * at / (SECONDS * FS))
@@ -87,6 +88,28 @@ def test_known_motion_beyond_the_usual_range(far, monkeypatch):
     q = shares(new, true)
     print(np.round(q, 2))
     assert (q > 0.8).sum() >= UNITS - 3  # neurons at the ends leave the probe
+
+
+def test_the_better_motion_is_used():
+    """Spikes of a probe that jumps by 90 um, which is more than the own estimate can see, and of one that stays."""
+    from types import SimpleNamespace
+
+    import torch
+
+    rng = np.random.default_rng(0)
+    n = 120 * FS
+    geom = np.stack([np.zeros(60), np.arange(60) * 20.0], 1)
+    rec = SimpleNamespace(fs=FS, n=n, geom=geom, dev=torch.device("cpu"))
+    st = np.sort(rng.integers(0, n, 40000))
+    unit = rng.integers(0, 40, len(st))
+    z = rng.uniform(100, 1000, 40)[unit] + rng.normal(0, 4, len(st))
+    amp = rng.uniform(8, 30, 40)[unit] * rng.normal(1, 0.05, len(st))
+    t, z0 = np.arange(120) + 0.5, np.array([600.0])
+    jump = Mo.sampled(SIMotion([90.0 * (t > 60)[:, None]], [t], z0), [0, n], [n], FS)
+    own, given = Mo.better(jump, st, z + 90 * (st >= n // 2), amp, rec)
+    assert given > own + 0.05
+    own, given = Mo.better(jump, st, z, amp, rec)
+    assert own > given + 0.05
 
 
 def test_wrong_motion_is_refused(far):
