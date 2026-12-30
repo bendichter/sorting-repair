@@ -1,4 +1,6 @@
-# Sorting repair
+<h1 align="center">
+  <img src="docs/logo.svg" alt="sorting-repair" width="420">
+</h1>
 
 [![Tests](https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/bendichter/sorting-repair/actions/workflows/tests.yml)
 [![Coverage](https://codecov.io/gh/bendichter/sorting-repair/graph/badge.svg)](https://codecov.io/gh/bendichter/sorting-repair)
