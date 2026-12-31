@@ -145,3 +145,22 @@ def test_wrong_motion_is_refused(far):
     x = SIMotion([np.full_like(m.displacement[0], np.nan)], m.temporal_bins_s, m.spatial_bins_um)
     with pytest.raises(ValueError, match="finite"):
         repair_sorting(true, rec, motion=x, device="cpu")
+
+
+def test_differences_along_the_probe_survive_the_refinement():
+    """Spikes that say nothing about the motion leave it as it was, also where it differs along the probe."""
+    n, z = FS * 60, np.arange(0, 800, 200.0)
+    t = np.arange(30)[:, None]
+    before = Mo.Motion(np.sin(t / 5) * np.array([0, 5, 15, 30.0]) + t * 0.2, z, 2 * FS)
+    rng = np.random.default_rng(0)
+    s = Repairer.__new__(Repairer)
+    s.rec, s.rng, s.motion = SimpleNamespace(n=n, fs=FS, dev=torch.device("cpu")), rng, before
+    s.depth, s.grid = z.astype("f4"), GRID
+    s.TT = np.repeat(rng.normal(0, 2, (4, 1, 8, 3)), len(GRID), 1).astype("f4")  # the same at each displacement
+    cl = rng.integers(0, 4, 2000)
+    r = dict(st=np.sort(rng.integers(0, n // 2, 2000)), cl=cl, F=s.TT[cl, 0] + rng.normal(0, 1, (2000, 8, 3)))
+    s.refine_motion(r, bin_s=0.2, sd=0.5)
+    at = np.arange(FS, n - FS, FS // 2)
+    for depth in z:
+        old = np.interp(at, (t[:, 0] + 0.5) * 2 * FS, before.disp[:, int(depth // 200)])
+        assert np.abs(s.motion.at(at, depth) - old).max() < 0.5

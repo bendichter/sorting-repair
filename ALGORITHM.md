@@ -54,7 +54,7 @@ The recording is a MEArec simulation with sudden steps of the probe, 64 neurons,
 
 **Noise level.** The noise is measured again for each channel in short windows. Where it is clearly higher than usual, the threshold for spikes rises with it.
 
-**First estimate of the motion.** Spikes are detected with general shapes. They are used only here, and do not become units. For every 2 seconds, the package makes a map of their depths and sizes. It compares the maps of all pairs of times in overlapping parts of the probe, and finds the motion that agrees best with all these comparisons. The motion can differ along the probe.
+**First estimate of the motion.** Spikes are detected with general shapes. They are used only here, and do not become units. For every 2 seconds, or a little longer in recordings of more than an hour, the package makes a map of their depths and sizes. It compares the maps of all pairs of times in overlapping parts of the probe, and finds the motion that agrees best with all these comparisons. The motion can differ along the probe. Parts with few spikes follow their neighbors, and parts with many spikes are hardly influenced by them.
 
 **Large movements.** These comparisons cover shifts of up to 50 µm. After a sudden jump that is larger, they give a wrong motion without a sign that it is wrong. The package therefore also measures the movement of long parts of the probe, about 1 mm each, with shifts of up to 200 µm. Long parts hold more spikes, so a wide search is reliable there. If a part moves by more than 40 µm, the package makes a second estimate, which starts from this movement and adds the finer comparisons. It uses the second estimate if spikes then line up clearly better over the recording. In recordings with less movement, nothing changes.
 
@@ -107,14 +107,14 @@ The template is subtracted from every spike of the unit. If the unit holds one n
 Pairs of units within 220 µm are compared. Their templates are compared at the positions of the probe where both units have spikes, with time shifts of up to 5 samples. Similar pairs are then tested:
 
 - **Waveforms.** The spikes of both units are placed along the difference between the two templates. One peak means one neuron, as in the middle panel. Two peaks mean two neurons.
-- **Spike times.** A neuron does not fire twice within 1.5 ms. If the spikes of two units avoid each other in this way, they come from one neuron, as in the right panel. If they fall together as often as chance predicts, the units stay apart, unless their templates are almost equal.
+- **Spike times.** A neuron does not fire twice within 1.5 ms. If the spikes of two units avoid each other in this way, they come from one neuron, as in the right panel. If they fall together as often as chance predicts, the units stay apart, unless their templates are almost equal. Intervals of up to 0.4 ms do not count here. The match can find one spike twice, once for each half of a divided neuron, and this would look like two neurons that fire together.
 - **Activity.** A jump of the probe can divide a neuron into one unit before and one after. Two units with very similar shapes that are active at different times are joined when each is the best partner of the other.
 
 The most similar pairs are joined first. The step repeats until no pair is left, up to 6 times. The thresholds are the same for all recordings and sorters.
 
 ### Follow the motion
 
-The spikes now belong to better units, and can measure the motion better than the general shapes at the start. Each spike shows which displacement of its template fits best. The evidence of all spikes is combined for every 0.2 seconds, under the assumption that the motion is smooth in time and along the probe. This starts in the second round.
+The spikes now belong to better units, and can measure the motion better than the general shapes at the start. Each spike shows which displacement of its template fits best. The evidence of all spikes is combined for every 0.2 seconds, under the assumption that the change from the previous estimate is smooth in time and along the probe. The motion itself is not made smoother, because this would remove real differences along the probe. The step starts in the second round.
 
 The next match uses the new motion and the new templates.
 
@@ -125,6 +125,8 @@ Some contacts of a probe can flip between two voltages at random, up to a thousa
 **Channels.** Before anything else, the package counts events in a sample of the recording that are at most 3 samples long and that no neighboring channel sees. Channels with more than 200 of these per second are left out, but never more than a quarter of all channels. Most neurons near such a contact are also seen by its neighbors. With `extra_outputs=True`, `noisy_channels` lists the channels that were left out.
 
 **Spikes.** Contacts that flip less often stay in, and can still add noise to a unit. The refractory period tells such noise from a neuron. A neuron cannot fire twice within about 1.5 ms, but noise can. In the final cleaning, the spikes of a unit are tested from the threshold up. The spikes in one range of sizes are compared with all spikes of the unit that are at least as large. If intervals of 0.8 to 1.6 ms are more than half as common as they would be by chance, the range is mostly noise. It is left out, and the next range is tested. The range is widened until a statistical test is sure of the answer (p < 0.05). If it never is, as in many units with few spikes, the spikes stay.
+
+Many neurons fire in bursts, with intervals of 1 to 2 ms, and these must not be taken for noise. Even in a burst, intervals under 0.9 ms are very rare. Noise has no such gap. A range of sizes is therefore left out only if intervals of 0.7 to 0.9 ms also show that it is noise. (The match allows no intervals under 0.7 ms.)
 
 The spikes are tested, and not the whole unit, because the unit of a true neuron on a faulty contact can hold ten times more noise than spikes. The test waits for the end, because splitting can often tell the neuron from the noise by the waveforms. When the test ran in every round, some of these neurons were lost.
 

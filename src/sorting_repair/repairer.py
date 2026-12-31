@@ -556,7 +556,9 @@ class Repairer:
         return nm
 
     def refine_motion(self, r, bin_s=None, sd=1.0, max_n=1500000):
-        """Maximum-likelihood displacement given the templates: each spike contributes a quadratic in displacement."""
+        """Maximum-likelihood displacement given the templates: each spike contributes a quadratic in displacement.
+        The change is smooth over time and depth, not the motion itself. Otherwise real differences along the probe would be flattened
+        a little in each round, above all in the parts of a long recording that the first rounds skip."""
         m = self.motion
         rec = self.rec
         bs = int((bin_s or m.bin / rec.fs) * rec.fs)
@@ -613,10 +615,10 @@ class Repairer:
             if k > 1
             else eye(1) * 0
         )
-        A = A + kron(lap(T), eye(nw)) / sd**2 + kron(eye(T), lap(nw)) / 3.0**2 + eye(N) * 1e-6
-        new = spsolve(A.tocsc(), rhs).reshape(T, nw)
-        at = ((np.arange(T) + 0.5) * bs // m.bin).astype(int)  # the old bin at the center of each new one
-        old = m.disp[np.clip(at, 0, len(m.disp) - 1)]
+        t = np.arange(T) + 0.5
+        old = np.stack([np.interp(t * bs, (np.arange(len(m.disp)) + 0.5) * m.bin, x) for x in m.disp.T], 1)
+        S = kron(lap(T), eye(nw)) / sd**2 + kron(eye(T), lap(nw)) / 3.0**2 + eye(N) / 5.0**2
+        new = spsolve((A + S).tocsc(), rhs + S @ old.ravel()).reshape(T, nw)
         new -= np.median(new - old)
         ch = np.sqrt(np.mean((new - old) ** 2))
         self.motion = Mo.Motion(new, m.z, bs)
@@ -702,16 +704,18 @@ class Repairer:
             r[z] = r[z][keep]
         return int((~keep).sum())
 
-    def purify(self, r, step=0.25, top=12.0, most=0.5, sure=0.05):
+    def purify(self, r, step=0.25, top=12.0, most=0.5, sure=0.05, gap=0.15):
         """Drop the weakest spikes of a unit as long as they ignore its refractory period. A neuron cannot fire twice within about 1.5 ms,
         but noise can. From the threshold up, spikes in one band of scores are compared with all spikes that are at least as strong:
         if intervals of 0.8 to 1.6 ms are more than half as common as intervals of 10 to 50 ms, per ms, the band is mostly noise.
-        The band is widened until a Poisson test is sure of the answer. If it never is, the spikes stay.
+        A burst also has such short intervals, but hardly any under 0.9 ms. Noise has them down to 0.7 ms, the shortest interval that
+        the matching allows. So noise must also show there: more than `gap` times as often as at 0.9 to 1.6 ms.
+        The band is widened until Poisson tests are sure of the answer. If they never are, the spikes stay.
         This is only done at the end. In the rounds it costs neurons: a unit with a neuron and more noise loses both, before splitting can tell them apart."""
         q = np.sqrt(np.maximum(r["gn"], 0))
         o = np.lexsort((r["st"], r["cl"]))
         e = np.searchsorted(r["cl"][o], np.arange(len(self.TT) + 1))
-        a0, a1, b0, b1 = (round(t * self.rec.fs / 1000) for t in (0.8, 1.6, 10, 50))
+        a0, a1, b0, b1, c0, c1 = (round(t * self.rec.fs / 1000) for t in (0.8, 1.6, 10, 50, 0.7, 0.9))
         keep = np.ones(len(q), bool)
 
         def pairs(t, lo, hi):
@@ -732,6 +736,10 @@ class Repairer:
                     n = short - pairs(v, a0, a1)
                     limit = most * (usual - pairs(v, b0, b1)) * (a1 - a0) / (b1 - b0)
                     noise, neuron = n > 0 and pdtrc(n - 1, limit) < sure, pdtr(n, limit) < sure
+                    if noise:  # or a burst
+                        early = pairs(u, c0, c1) - pairs(v, c0, c1)
+                        late = pairs(u, c1, a1) - pairs(v, c1, a1)
+                        noise = early > 0 and pdtrc(early - 1, gap * late * (c1 - c0) / (a1 - c1)) < sure
                 if not noise:
                     break
                 cut = hi
@@ -764,6 +772,7 @@ class Repairer:
         A neuron that drives a neighbor looks similar, but the driven neuron also fires on its own, and then the two do fire together at the rate expected by chance.
         near, lo, hi: in ms."""
         near, lo, hi, f0, f1 = (round(t * self.rec.fs / 1000) for t in (near, lo, hi, 20, 100))  # in samples
+        twice = round(Cl.SAME * self.rec.fs / 1000)
         T = self.TT[:, len(self.grid) // 2]
         W = self.W
         nt = W.shape[1]
@@ -832,13 +841,19 @@ class Repairer:
                 f"  joined unit {j} ({n[j]} spikes) to {k} ({n[k]}): "
                 + ("shared refractory period" if x == 1 else f"spikes of the same bursts ({x:.2f})")
             )
-            r["cl"][r["cl"] == j] = k
-            st[k] = np.sort(np.r_[st[k], st[j]])
-            n[k] += n[j]
+            s = np.flatnonzero(r["cl"] == j)
+            again = count(st[k], r["st"][s], -twice, twice) > 0 if x == 1 else np.zeros(len(s), bool)
+            r["cl"][s] = k
+            r["cl"][s[again]] = -1  # found twice
+            st[k] = np.sort(np.r_[st[k], r["st"][s[~again]]])
+            n[k] = len(st[k])
             n[j] = 0
             m += 1
             P = {p: None if k in p else v for p, v in P.items() if j not in p}
         if m:
+            once = r["cl"] >= 0
+            for q in list(r) if not once.all() else ():
+                r[q] = r[q][once]
             self.n = n
             self.keep(r, n > 0)
         return m

@@ -75,13 +75,14 @@ def choose(st, depth, amp, rec, given=None, margin=0.01, far=40.0):
         Only for recordings in which these long parts move by more than `far`.
     "given": begins with a Motion measured by another method.
     One of the last two must be better than the usual one by `margin`."""
-    first = estimate(st, depth, amp, rec, max_disp=200.0, win=1000.0)
+    bin_s = max(2.0, rec.n / rec.fs / 2000)  # at most 2,000 bins: the time for a solution grows with the third power
+    first = estimate(st, depth, amp, rec, bin_s, max_disp=200.0, win=1000.0)
     starts = {"usual": None}
     if np.ptp(first.disp, axis=0).max() > far:
         starts["wide"] = first
     if given is not None:
         starts["given"] = given
-    motions = {k: estimate(st, depth, amp, rec, start=m) for k, m in starts.items()}
+    motions = {k: estimate(st, depth, amp, rec, bin_s, start=m) for k, m in starts.items()}
     if len(motions) == 1:
         return motions["usual"], "usual", {}
     score = {k: alignment(m, st, depth, amp, rec) for k, m in motions.items()}
@@ -159,6 +160,8 @@ def estimate(
             Cw[w, a : a + 32] = v.cpu().numpy()  # raster(t2) shifted by D relative to t1
     # Windows are solved in turn. Each is weighted by how well its own pairwise shifts agree, and pulled toward its neighbors,
     # so windows with few spikes (probe tip, outside the brain) follow the rest of the probe and cannot wander off alone.
+    # A neighbor with fewer spikes pulls less. Above the brain there can be only noise of some contacts, which never moves.
+    many = np.array([np.exp(-((depth - c) ** 2) / (2 * (win / 2) ** 2)).sum() for c in cen])
     p = np.zeros((T, nw))
     ii, jj = np.triu_indices(T, 1)
     lap = np.diag(np.r_[1.0, 2 * np.ones(T - 2), 1.0]) - np.eye(T, k=1) - np.eye(T, k=-1)
@@ -186,8 +189,9 @@ def estimate(
             if it >= 4 and nw > 1:  # m / s2 * neff is the precision per bin of this window's own evidence
                 nb = [v for v in (w - 1, w + 1) if 0 <= v < nw]
                 k = m * s2[w] / neff / sd_nb**2
-                A[np.diag_indices(T)] += k * len(nb)
-                rhs = rhs + k * p[:, nb].sum(1)
+                pull = np.minimum(1, many[nb] / max(many[w], 1e-6))
+                A[np.diag_indices(T)] += k * pull.sum()
+                rhs = rhs + k * p[:, nb] @ pull
             p[:, w] = np.linalg.solve(A, rhs)
             p[:, w] -= np.median(p[:, w])
             solved[w] = True

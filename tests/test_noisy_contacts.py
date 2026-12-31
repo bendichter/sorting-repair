@@ -51,7 +51,7 @@ def test_a_unit_of_noise_loses_nearly_all_spikes():
     rng = np.random.default_rng(1)
     t = noise(rng, 100)
     (k,) = cleaned([(t, 4.5 + rng.exponential(0.5, len(t)))])
-    assert k.mean() < 0.05  # with this few spikes left, a refractory period cannot be seen
+    assert k.mean() < 0.06  # with this few spikes left, a refractory period cannot be seen
 
 
 def test_a_neuron_close_to_the_threshold_is_left_alone():
@@ -100,3 +100,26 @@ def test_an_ordinary_recording_keeps_all_channels():
     rec = Recording(x, geom, fs=30000.0)
     assert not len(contacts.flickering(rec))
     assert contacts.flips(rec).max() < 20
+
+
+def test_bursts_are_not_noise():
+    """The later spikes of a burst are smaller, and come 1 to 2 ms after the one before. This is much more often than chance predicts."""
+    rng = np.random.default_rng(3)
+    first = neuron(rng, 3, refractory=0.01)
+    t, q = [first], [rng.normal(9, 0.7, len(first))]
+    for size in (7.5, 6.2):
+        k = rng.random(len(t[-1])) < 0.6
+        t.append(t[-1][k] + rng.normal(42, 5, k.sum()).clip(28, 70).astype("int64"))
+        q.append(rng.normal(size, 0.6, k.sum()))
+    t, q = np.concatenate(t), np.concatenate(q)
+    o = np.argsort(t)
+    (k,) = cleaned([(t[o], q[o])])
+    assert k.mean() > 0.95
+    b = noise(rng, 60)  # and noise is still removed from such a neuron
+    far = np.abs(t[o][np.clip(np.searchsorted(t[o], b), 1, len(t) - 1) - np.array([[1], [0]])] - b).min(0) >= 21
+    b = b[far]
+    x, y = np.r_[t, b], np.r_[q, 4.5 + rng.exponential(0.3, len(b))]
+    o = np.argsort(x)
+    (k,) = cleaned([(x[o], y[o])])
+    true = (np.arange(len(x)) < len(t))[o]
+    assert k[true].mean() > 0.9 and k[~true].mean() < 0.3

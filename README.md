@@ -139,10 +139,10 @@ Until 2026-12-30, the repair could not see jumps of the probe over about 50 µm.
 | Movement | Recordings | Neurons | Kilosort4 | Repair |
 |---|---|---|---|---|
 | One or more sudden jumps | 10 | 1,750 | 791 | **1,222** |
-| Slow drift over a long distance | 4 | 700 | 431 | **529** |
-| Slow waves | 4 | 700 | 10 | **345** |
+| Slow drift over a long distance | 4 | 700 | 430 | **529** |
+| Slow waves | 4 | 700 | 10 | **360** |
 
-Six of the recordings with jumps were made after the correction was finished. In these, the repair finds 679 of 1,050 neurons and Kilosort4 finds 364. In all 18 recordings, up to 4 neurons per recording were found by Kilosort4 only.
+Six of the recordings with jumps were made after the correction was finished. In these, the repair finds 676 of 1,050 neurons and Kilosort4 finds 365. In all 18 recordings, up to 4 neurons per recording were found by Kilosort4 only.
 
 ### Faulty contacts
 
@@ -150,16 +150,20 @@ In a recording from a monkey ([DANDI:000620](https://dandiarchive.org/dandiset/0
 
 | | Kilosort4 | Repair before | Repair now |
 |---|---|---|---|
-| Spikes | 582,341 | 3,298,627 | 963,134 |
+| Spikes | 582,341 | 3,298,627 | 967,565 |
 | Units with more than 5% of intervals under 1.5 ms | 1 | 51 | **0** |
-| Added neurons found, first copy | 34 | 34 | **37** |
-| Added neurons found, second copy | 28 | 31 | **32** |
+| Added neurons found, first copy | 34 | 34 | **36** |
+| Added neurons found, second copy | 29 | 31 | **32** |
 
 The two copies were also used to choose between versions of the rules, so results on other recordings may be lower.
 
+### Bursts
+
+The versions of 2026-12-30 could delete neurons that fire in bursts. The new step against faulty contacts took intervals of 1 to 2 ms for noise. In a recording of 88 minutes from a mouse (ZFM-01936 of [DANDI:000409](https://dandiarchive.org/dandiset/000409)), a neuron with 19,561 spikes was lost in this way, and another one lost about half of its spikes. This is corrected since 2026-12-31. **If you used a version of 2026-12-30, please run the repair again.**
+
 ### Version
 
-The figure and the first tables show version `52c8da5`, on a Mac Studio. The current version was run again on the 35 recordings of Kilosort4 and Lupin. It finds the same number of neurons in each row, except for the real recordings with added neurons, where it finds 135 instead of 134. The bad units were not counted again, and DARTsort was not run again. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
+The figure and the first tables show version `52c8da5`, on a Mac Studio. The current version was run again on the 35 recordings of Kilosort4 and Lupin. It finds 322 and 338 neurons in the MEArec simulations with a moving probe, 174 and 181 with a still probe, 1,734 in the simulations from tidesort's simulator, and 133 in the real recordings with added neurons. The bad units were not counted again, and DARTsort was not run again. `bench/known_neurons.py` makes the results for Kilosort4 and Lupin. It needs the recordings and the scoring code of the benchmark, which are not in this repository.
 
 ## Installation
 

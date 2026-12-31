@@ -64,7 +64,7 @@ def _valley(x, bw, step):
 
 
 @njit(cache=True, nogil=True)
-def _ccg(a, b, near, w0, w1):
+def _ccg(a, b, dead, near, w0, w1):
     n0 = n1 = 0
     lo = 0
     for i in range(len(a)):
@@ -74,18 +74,22 @@ def _ccg(a, b, near, w0, w1):
         while j < len(b) and b[j] <= a[i] + w1:
             d = abs(b[j] - a[i])
             if d <= near:
-                n0 += 1
+                n0 += d > dead
             elif d >= w0:
                 n1 += 1
             j += 1
     return n0, n1
 
 
-def refractory(a, b, fs, near=1.5, dead=0, w0=20.0, w1=100.0):
-    """(ratio of central to shoulder rate, expected central count) for two sorted spike trains. Windows in ms."""
+SAME = 0.4  # ms: two spikes this close in units of the same neuron are one spike, found twice
+
+
+def refractory(a, b, fs, near=1.5, dead=SAME, w0=20.0, w1=100.0):
+    """(ratio of central to shoulder rate, expected central count) for two sorted spike trains. Windows in ms.
+    Lags of up to `dead` are left out. A spike can be found twice, once by each of two units of the same neuron, and this says nothing about refractoriness."""
     near, dead, w0, w1 = (round(t * fs / 1000) for t in (near, dead, w0, w1))
-    n0, n1 = _ccg(a, b, near, w0, w1)
-    exp = n1 / (2 * (w1 - w0)) * (2 * near + 1 - 2 * dead)
+    n0, n1 = _ccg(a, b, dead, near, w0, w1)
+    exp = n1 / (2 * (w1 - w0)) * 2 * (near - dead)
     return n0 / max(exp, 1e-9), exp
 
 

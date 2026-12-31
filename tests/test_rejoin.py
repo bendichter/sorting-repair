@@ -62,11 +62,23 @@ def test_a_follower_at_another_place_stays_separate():
     assert s.rejoin(result(a, b)) == 0
 
 
-def test_parts_with_a_shared_refractory_period_are_joined():
-    s, (a, _) = sorter(), trains(seconds=600)
-    s.TT[1] = s.TT[0] * 0.95
+def halves():
+    a, _ = trains(seconds=800)
     k = np.random.default_rng(1).random(len(a)) < 0.5
+    return a, k
+
+
+def test_parts_with_a_shared_refractory_period_are_joined():
+    s, (a, k) = sorter(), halves()
+    s.TT[1] = s.TT[0] * 0.95
     assert s.rejoin(result(a[k], a[~k])) == 1 and len(s.TT) == 1
+
+
+def test_spikes_found_by_both_parts_are_kept_once():
+    s, (a, k) = sorter(), halves()
+    s.TT[1] = s.TT[0] * 0.95
+    r = result(a[k], np.sort(np.r_[a[~k], a[k][::20] + 5]))
+    assert s.rejoin(r) == 1 and len(r["st"]) == len(r["cl"]) == s.n[0] == len(a) and (r["cl"] == 0).all()
 
 
 def test_look_alikes_that_fire_independently_stay_separate():
